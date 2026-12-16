@@ -39,8 +39,7 @@ def run(cfg: dict, cwd: str | Path = ".") -> dict:
         if path is None:
             continue
         try:
-            with path.open("rb") as fh:
-                lines = sum(1 for _ in fh)
+            lines = len(path.read_bytes().splitlines())
         except OSError as e:
             raise Fail(f"could not read {rel}: {e}") from None
         files.append({"file": rel, "lines": lines})

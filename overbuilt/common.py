@@ -59,6 +59,8 @@ def repo_root(cwd: str | Path = ".") -> Path:
 def load_config(root: str | Path = ".") -> dict:
     cfg = dict(DEFAULTS)
     f = Path(root) / ".overbuilt.toml"
+    if f.is_symlink():
+        raise Fail(".overbuilt.toml: symlinks are not allowed")
     if f.exists():
         try:
             with open(f, "rb") as fh:

@@ -16,8 +16,8 @@ TEST_START = [
 ]
 STOP = {"test", "tests", "should", "it", "the", "a", "an", "is", "are", "when", "then", "that", "of", "to", "and",
         "at", "on", "in", "for", "with", "by", "can", "does", "returns", "works", "correctly"}
-MOCK_RE = re.compile(r"\b(?:MagicMock|AsyncMock|Mock|patch|mock\.patch|jest\.fn|vi\.fn|sinon\.stub)\s*\(")
-ASSERT_RE = re.compile(r"\b(?:assert\b|expect\s*\(|assert(?:Equal|NotEqual|True|False|In|Raises|IsNone|Greater|Less)\s*\(|t\.(?:Error|Fatal)\s*\()")
+MOCK_RE = re.compile(r"(?:(?<![.\w])(?:MagicMock|AsyncMock|Mock|patch)|\bmock\.patch|\bjest\.fn|\bvi\.fn|\bsinon\.stub)\s*\(")
+ASSERT_RE = re.compile(r"\b(?:assert\b|expect\s*\(|assert[A-Z]\w*\s*\(|pytest\.raises\s*\(|t\.(?:Error|Fatal)\s*\()")
 
 
 def _name(line: str) -> str | None:

@@ -37,7 +37,7 @@ KINDS = {
     ],
     "draft or note text": [
         r"\bwork in progress\b", r"\bdraft,\s*not published\b", r"\breference note\b",
-        r"\bunder construction\b", r"\bplaceholder\b", r"\b(?:todo|tbd)\b",
+        r"\bunder construction\b", r"\bplaceholder (?:text|copy|content|page|section)\b", r"\b(?:todo|tbd)\b",
     ],
     "the page describing itself": [
         r"\bthis (page|site|website|section|dashboard|tool) (is|was|shows|lists|contains|provides|helps|lets|allows)\b",
@@ -75,7 +75,41 @@ def sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def read(target: str) -> str:
+def _local_file(target: str, root: Path) -> Path:
+    if not target or "\x00" in target:
+        raise Fail(f"invalid local file target: {target!r}")
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", target):
+        raise Fail(f"--local-only refuses URLs: {target}")
+    p = Path(target)
+    if p.is_absolute():
+        raise Fail(f"--local-only requires a repo-relative file: {target}")
+    base = root.resolve()
+    cur = base
+    for part in p.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise Fail(f"--local-only refuses path escaping directory: {target}")
+        cur = cur / part
+        if cur.is_symlink():
+            raise Fail(f"--local-only refuses symlinks: {target}")
+    try:
+        resolved = cur.resolve()
+        resolved.relative_to(base)
+    except (OSError, ValueError) as e:
+        raise Fail(f"--local-only invalid file ({target}): {e}") from None
+    if not resolved.is_file():
+        raise Fail(f"no such file: {target}")
+    return resolved
+
+
+def read(target: str, local_only: bool = False, root: str | Path = ".") -> str:
+    if local_only:
+        p = _local_file(target, Path(root))
+        try:
+            return p.read_text(errors="replace")
+        except OSError as e:
+            raise Fail(f"could not read {target}: {e}") from None
     if re.match(r"https?://", target):
         try:
             req = urllib.request.Request(target, headers={"User-Agent": "overbuilt-words-check"})

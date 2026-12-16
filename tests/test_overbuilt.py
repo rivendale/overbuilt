@@ -114,6 +114,13 @@ class Tests(unittest.TestCase):
                 load_config(d)
         (d / ".overbuilt.toml").write_text("test_ratio_budget = 0.5\n")
         self.assertEqual(load_config(d)["test_ratio_budget"], 0.5)
+        outside_cfg = Path(tempfile.mkdtemp(prefix="overbuilt-cfg-")) / "ext.toml"
+        MADE.append(outside_cfg.parent)
+        outside_cfg.write_text("test_ratio_budget = 2.0\n")
+        (d / ".overbuilt.toml").unlink()
+        (d / ".overbuilt.toml").symlink_to(outside_cfg)
+        with self.assertRaises(Fail):
+            load_config(d)
 
     def test_a_diff_line_that_looks_like_a_file_header_cannot_redirect_the_break_check(self):
         # " and " in the path makes the symlink's own diff line flippable, so the link is a real candidate.
@@ -203,10 +210,12 @@ class Tests(unittest.TestCase):
         outside.write_text("line\n" * 200)
         d = repo({"AGENTS.md": "rule\n" * 120, "CLAUDE.md": "short\n" * 10}, {"README.md": "hi\n"})
         (d / "GEMINI.md").symlink_to(outside)
+        (d / ".cursorrules").write_bytes(b"rule\r" * 101)
         r = rules_check.run(DEFAULTS, d)
-        self.assertEqual([(f["file"], f["lines"]) for f in r["files"]], [("AGENTS.md", 120), ("CLAUDE.md", 10)])
-        self.assertEqual(len(r["flags"]), 1)
-        self.assertIn("AGENTS.md", r["flags"][0])
+        self.assertEqual([(f["file"], f["lines"]) for f in r["files"]],
+                         [("AGENTS.md", 120), ("CLAUDE.md", 10), (".cursorrules", 101)])
+        self.assertEqual(len(r["flags"]), 2)
+        self.assertTrue(any(".cursorrules" in f for f in r["flags"]))
         with self.assertRaises(Fail):
             rules_check.run(dict(DEFAULTS, agent_rule_files=["../escape.md"]), d)
         with self.assertRaises(Fail):
@@ -219,16 +228,52 @@ class Tests(unittest.TestCase):
         r = tests_check.run("main", DEFAULTS, d)
         self.assertTrue(any("mocks vs" in f for f in r["flags"]), r["flags"])
         self.assertIn("new tests: tests/test_app.py:1 test_saves_order", tests_check.render(r))
+        balanced = ("def test_http_patch():\n    a = Mock()\n    b = Mock()\n    c = Mock()\n    d = Mock()\n"
+                    "    client.patch('/a'); client.patch('/b'); client.patch('/c'); client.patch('/d')\n"
+                    "    self.assertIs(a, a); self.assertEqual(1, 1); self.assertTrue(True); assert b\n")
+        d2 = repo({"app.py": "x = 1\n"}, {"app.py": "x = 1\n" + "y = 2\n" * 20, "tests/test_app.py": balanced})
+        self.assertEqual(tests_check.run("main", DEFAULTS, d2)["flags"], [])
 
-    def test_words_check_catches_draft_notes_and_qa_narration(self):
+    def test_words_check_catches_draft_notes_and_enforces_local_only(self):
         page = ("<p>Business valuation basics: reference note.</p>"
                 "<p>No primary source was opened. Could not verify.</p>"
-                "<p>Work in progress.</p><p>Plain facts about valuation.</p>")
+                "<p>Work in progress.</p><p>Replace the placeholder with your account ID.</p>")
         r = words_check.check(page)
         kinds = [f["kind"] for f in r["flagged"]]
         self.assertIn("draft or note text", kinds)
         self.assertIn("how the page was made", kinds)
         self.assertEqual(len(r["flagged"]), 4, r["flagged"])
+        d = Path(tempfile.mkdtemp(prefix="overbuilt-words-"))
+        MADE.append(d)
+        (d / "ok.html").write_text("<p>Plain copy.</p>")
+        (d / "link.html").symlink_to(ROOT / "README.md")
+        self.assertIn("Plain copy", words_check.read("ok.html", local_only=True, root=d))
+        for bad in ("https://example.com/", "../README.md", str(d / "ok.html"), "link.html"):
+            with self.assertRaises(Fail, msg=bad):
+                words_check.read(bad, local_only=True, root=d)
+
+    def test_action_yml_is_valid_yaml_and_runs_cleanly_with_stop_commands(self):
+        import os
+        raw = (ROOT / "action.yml").read_text()
+        try:
+            import yaml  # type: ignore
+            doc = yaml.safe_load(raw)
+            script = doc["runs"]["steps"][0]["run"]
+        except ImportError:
+            _, script = raw.split("run: |\n", 1)
+            script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in script.splitlines())
+        d = repo({"app.py": "x = 1\n", "page.html": "<p>Work in progress.</p>\n"},
+                 {"app.py": "x = 1\n" + "y = 2\n" * 5, "AGENTS.md": "rule\n" * 10})
+        summary = d / "summary.md"
+        env = {**os.environ, "ACTION_PATH": str(ROOT), "INPUT_BASE": "main", "PR_BASE": "",
+               "INPUT_STRICT": "false", "WORDS_TARGETS": "page.html\n", "GITHUB_STEP_SUMMARY": str(summary)}
+        res = subprocess.run(["bash", "-c", script], cwd=d, env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("::stop-commands::", res.stdout)
+        self.assertIn("draft or note text", summary.read_text())
+        env["WORDS_TARGETS"] = "https://example.com/\n"
+        bad = subprocess.run(["bash", "-c", script], cwd=d, env=env, capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 2)
 
 
 if __name__ == "__main__":

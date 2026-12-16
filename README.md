@@ -94,19 +94,20 @@ flag something, or `--json` for machine-readable output. A command that could no
 
 ## In CI
 
-Use the bundled composite action (zero `pip install`, writes a report-only summary to `$GITHUB_STEP_SUMMARY`):
+Use the bundled composite action (zero `pip install`, writes a report-only summary to `$GITHUB_STEP_SUMMARY`;
+`fetch-depth: 0` is required so the base ref is available—without it `overbuilt tests` exits 2):
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0
-- uses: rivendale/overbuilt@main # pin to a commit SHA in production
+- uses: rivendale/overbuilt@fbbf32f5c89c15d1d924e1de2d6ff170022e1404 # pin to the latest reviewed commit SHA
 ```
 
 Or run the CLI directly:
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0
 - run: pip install git+https://github.com/rivendale/overbuilt
@@ -122,9 +123,9 @@ excess is; the defaults are a starting point.
 
 | Area | Existing tools | What `overbuilt` adds |
 |---|---|---|
-| Test bloat | `ci-bloat-guard`, `deslop`, smell linters | Lists every new test for `keep / run-once / discard` triage alongside ratio, duplicate-name, config-only, and mock-heavy flags. |
+| Test bloat | `MrZoyo/deslop-GPT`, smell linters | Lists up to ten newly detected test names for `keep / run-once / discard` triage alongside ratio, duplicate-name, config-only, and mock-heavy flags. |
 | Mutation / break | `Stryker`, `mutmut`, `cargo-mutants`, `cribro` | Language-agnostic, zero-dependency diff sample in a throwaway worktree—checks whether existing tests notice, without pushing you to write more. |
-| Review process | `gh-metrics`, `Danger.js`, PR size labelers | Measures review notes and word volume *per changed line* (and rounds after first note) to expose red tape on tiny changes. |
+| Review process | `gh-metrics`, `Danger.js`, PR size labelers | Measures review notes and word volume *per changed line* (and subsequent commits after the first note) to expose red tape on tiny changes. |
 | Visitor copy | `Vale`, `write-good`, `proselint` | Checks whether a sentence belongs on a public page at all (draft notes, QA narration, self-descriptions, stacked disclaimers). |
 | Agent rules | Manual line counts | Tracks `AGENTS.md` / `CLAUDE.md` / `.cursorrules` length alongside PR checks. |
 

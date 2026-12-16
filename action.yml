@@ -1,5 +1,5 @@
 name: overbuilt
-description: Report-only hygiene checks for AI-assisted repositories (tests, rules, and optional visitor-copy scan).
+description: Report-only hygiene checks for AI-assisted repositories (tests, rules, and optional local visitor-copy scan).
 
 inputs:
   base:
@@ -11,7 +11,7 @@ inputs:
     required: false
     default: "false"
   words_targets:
-    description: Optional newline-separated local HTML/Markdown files to scan with `overbuilt words`.
+    description: Optional newline-separated repo-relative HTML/Markdown files to scan with `overbuilt words --local-only`.
     required: false
     default: ""
 
@@ -42,15 +42,14 @@ runs:
           strict_args=(--strict)
         fi
 
+        stop_token=$(python3 -P -c 'import secrets; print(secrets.token_hex(16))')
         status=0
         run_check() {
           local out rc=0
           out=$(PYTHONPATH="${ACTION_PATH}" python3 -P -m overbuilt "$@") || rc=$?
-          printf '%s\n' "${out}"
+          printf '::stop-commands::%s\n%s\n::%s::\n' "${stop_token}" "${out}" "${stop_token}"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            {
-              printf '```text\n%s\n```\n\n' "${out}"
-            } >> "${GITHUB_STEP_SUMMARY}"
+            printf '~~~~text\n%s\n~~~~\n\n' "${out}" >> "${GITHUB_STEP_SUMMARY}"
           fi
           if [ "${rc}" -gt "${status}" ]; then
             status="${rc}"
@@ -72,32 +71,7 @@ runs:
             [ -n "${line}" ] && targets+=("${line}")
           done <<< "${WORDS_TARGETS}"
           if [ "${#targets[@]}" -gt 0 ]; then
-            python3 -P -c '
-import os, re, sys
-from pathlib import Path
-root = Path.cwd().resolve()
-for raw in sys.argv[1:]:
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw) or "\x00" in raw or os.path.isabs(raw):
-        sys.exit(f"overbuilt action: words_targets only accepts repo-relative files, got: {raw}")
-    p = Path(raw)
-    cur = root
-    for part in p.parts:
-        if part in ("", "."):
-            continue
-        if part == "..":
-            sys.exit(f"overbuilt action: words_targets path escapes repo: {raw}")
-        cur = cur / part
-        if cur.is_symlink():
-            sys.exit(f"overbuilt action: words_targets refuses symlinks: {raw}")
-    resolved = cur.resolve()
-    try:
-        resolved.relative_to(root)
-    except ValueError:
-        sys.exit(f"overbuilt action: words_targets path escapes repo: {raw}")
-    if not resolved.is_file():
-        sys.exit(f"overbuilt action: words_targets file not found: {raw}")
-' "${targets[@]}" || exit 2
-            run_check words "${strict_args[@]}" -- "${targets[@]}"
+            run_check words --local-only "${strict_args[@]}" -- "${targets[@]}"
           fi
         fi
 

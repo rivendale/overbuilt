@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
 
     w = sub.add_parser("words", parents=[common], help="sentences on a page that a visitor did not need")
     w.add_argument("targets", nargs="+", help="URLs or HTML/text files")
+    w.add_argument("--local-only", action="store_true", help="refuse URLs, symlinks, and files outside the current directory")
     w.add_argument("--judge", metavar="COMMAND", help="also pipe the text to this command (any model CLI)")
 
     sub.add_parser("rules", parents=[common], help="line count of agent instruction files (AGENTS.md, CLAUDE.md, ...)")
@@ -57,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             r, parts = {}, []
             for target in a.targets:
-                one = words_check.check(words_check.read(target))
+                one = words_check.check(words_check.read(target, local_only=a.local_only))
                 judged = words_check.judge(one["text"], a.judge) if a.judge else None
                 del one["text"]
                 one["judge"] = judged
