@@ -71,8 +71,8 @@ def sentences(text: str) -> list[str]:
 
 def read(target: str) -> str:
     if re.match(r"https?://", target):
-        req = urllib.request.Request(target, headers={"User-Agent": "overbuilt-words-check"})
         try:
+            req = urllib.request.Request(target, headers={"User-Agent": "overbuilt-words-check"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 body, charset = r.read(), r.headers.get_content_charset() or "utf-8"
         except (OSError, ValueError, http.client.HTTPException) as e:

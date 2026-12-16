@@ -6,8 +6,8 @@ them at every later change. In our experience agent work drifts toward excess un
 
 ## Tests
 
-**More tests can mean less confidence.** An agent that writes the code and then the tests takes the
-expected values from the code. If the code is wrong, the test agrees with it, and coverage climbs while
+**More tests can mean less confidence.** An agent that writes the code and then the tests tends to take
+the expected values from the code. If the code is wrong, the test agrees with it, and coverage climbs while
 nothing is checked. The fix is to take expected values from the requirement, and to ask whether a test
 would fail if the code were broken.
 Source: Gramli, [More Tests, Less Confidence](https://dev.to/gramli/more-tests-less-confidence-unit-testing-in-the-ai-age-40gp).
@@ -39,7 +39,7 @@ it found something new.
 
 **A visitor came for the thing, not for an account of how it was made.** Agents add text that protects the
 author: how the content was vetted, what the site does not track, what the reader should verify. A
-first-time visitor has no use for it. The test we apply to any sentence is whether a visitor would notice
+first-time visitor rarely has a use for it. The test we apply to any sentence is whether a visitor would notice
 it missing.
 
 ## What this tool will not do

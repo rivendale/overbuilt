@@ -97,6 +97,13 @@ class Tests(unittest.TestCase):
         crash = [sys.executable, "-c", "import sys; sys.exit(0 if '>= 100' in open('shop.py').read() else 3)"]
         r = break_check.run("main", crash, dict(DEFAULTS, break_fail_codes=[1], break_samples=1), d)
         self.assertEqual((r["noticed"], r["unclear"]), (0, 1), r)
+        # A suite that fails for its own reasons after the first run proves nothing about the line.
+        (d / "flaky.py").write_text("import os, sys\nn = os.path.exists('.ran')\nopen('.ran', 'w').close()\nsys.exit(1 if n else 0)\n")
+        subprocess.run(["git", "add", "flaky.py"], cwd=d, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "flaky"],
+                       cwd=d, check=True)
+        r = break_check.run("main", [sys.executable, "flaky.py"], dict(DEFAULTS, break_samples=1), d)
+        self.assertEqual((r["noticed"], r["unclear"]), (0, 1), r)
 
     def test_settings_that_would_switch_a_check_off_are_refused(self):
         d = Path(tempfile.mkdtemp(prefix="overbuilt-test-"))
@@ -159,7 +166,7 @@ class Tests(unittest.TestCase):
         strict = run("words", "--strict", "--json", f.name)
         self.assertEqual(strict.returncode, 1)
         self.assertEqual(len(json.loads(strict.stdout)[f.name]["flagged"]), 2)
-        for bad in (["words", "/no/such/file.html"], ["words", "http://bad host/"], ["words", f.name, "--judge", "'"],
+        for bad in (["words", "/no/such/file.html"], ["words", "http://bad host/"], ["words", "https://[::1"], ["words", f.name, "--judge", "'"],
                     ["words", f.name, "--judge", " "]):
             r = run(*bad)
             self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False), bad)

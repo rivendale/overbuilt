@@ -119,8 +119,9 @@ agent instruction file. [PRINCIPLES.md](PRINCIPLES.md) gives the reasoning and s
 ## Limits
 
 - `tests` counts lines and compares test names. It cannot tell a valuable long test from a padded one.
-- `break` samples a few simple flips. A noticed flip shows the tests are sensitive there. It does not show
-  the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed
+- `break` samples a few simple flips. A noticed flip means the test command passed before and after, and
+  failed with that one line changed. Read what the tests said: a build error is a failure too. It does
+  not show the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed
   dependencies have to be reachable from there. All flips share one checkout: a test run that leaves
   files behind can affect the next.
 - `process` sees only the comments and review summaries on the pull request, and counts the author's too.

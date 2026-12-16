@@ -141,7 +141,8 @@ def added_lines(base: str, cwd: str | Path = ".") -> dict[str, list[tuple[int, s
     files: dict[str, list[tuple[int, str]]] = {}
     for old, new in changed_files(base, cwd):
         paths = [p for p in (old, new) if p]
-        raw = git_bytes(["--literal-pathspecs", "diff", "--unified=0", "--no-color", "-M", mb, "HEAD",
+        raw = git_bytes(["--literal-pathspecs", "-c", "diff.interHunkContext=0", "diff", "--unified=0",
+                         "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "-M", mb, "HEAD",
                          "--", *paths], root)
         rows: list[tuple[int, str]] = []
         lines = raw.split(b"\n")

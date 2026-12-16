@@ -80,6 +80,25 @@ def _inside(tree: Path, path: str) -> Path | None:
     return f
 
 
+def _restore(tree: Path, path: str, original: bytes) -> None:
+    """Put the file back without writing through anything the test run left in its place.
+
+    The bytes go to a new file beside it, which then replaces the name: a link the
+    test run swapped in is replaced, never followed. If the directory itself now
+    leads out of the worktree, nothing is written.
+    """
+    f = tree / path
+    try:
+        if not f.parent.resolve().is_relative_to(tree.resolve()):
+            raise Fail(f"the test run moved {path} out of the temporary copy; stopped without restoring it")
+        fd, name = tempfile.mkstemp(dir=f.parent, prefix=".overbuilt-")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(original)
+        os.replace(name, f)
+    except OSError as e:
+        raise Fail(f"could not restore {path} in the temporary copy: {e}") from None
+
+
 def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: int | None = None,
         seed: int = 0) -> dict:
     if not cmd:
@@ -118,12 +137,20 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
                 f.write_bytes(b"\n".join(rows))
                 state, said = _run(cmd, here, timeout, codes)
             finally:
-                if f.is_symlink():  # the test run swapped the file for a link: never write through it
-                    f.unlink()
-                f.write_bytes(original)
+                _restore(tree, path, original)
             outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout", "unclear": "unclear"}[state]
             results.append({"file": path, "line": n, "was": text.strip(), "now": mutant.strip(),
                             "outcome": outcome, "tests_said": said if state in ("fail", "unclear") else ""})
+        # A failure only counts if the unchanged code still passes afterwards. If it does
+        # not, something else broke along the way (a dependency, a flaky test, leftover
+        # files) and no failure above can be pinned on the line that was changed.
+        if any(r["outcome"] == "noticed" for r in results):
+            state, said = _run(cmd, here, timeout, codes)
+            if state != "pass":
+                for r in results:
+                    if r["outcome"] == "noticed":
+                        r["outcome"] = "unclear"
+                        r["tests_said"] = "the unchanged code no longer passed afterwards: " + said
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
