@@ -123,6 +123,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(over.stderr.splitlines()), 1, over.stderr)
         self.assertIn("test_ratio_budget", over.stderr)
         self.assertNotIn("Traceback", over.stderr)
+        (d / ".overbuilt.toml").write_text("break_timeout = 1" + "0" * 309 + "\n")
+        with self.assertRaises(Fail, msg="a whole-number setting too large to be a float"):
+            load_config(d)
         (d / ".overbuilt.toml").write_text("test_ratio_budget = 0.5\n")
         self.assertEqual(load_config(d)["test_ratio_budget"], 0.5)
         outside_cfg = Path(tempfile.mkdtemp(prefix="overbuilt-cfg-")) / "ext.toml"
@@ -283,6 +286,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(res.stderr, "")
         self.assertIn("::stop-commands::", res.stdout)
         self.assertIn("draft or note text", summary.read_text())
+        body = [ln for ln in summary.read_text().splitlines() if ln and not ln.startswith("### ")]
+        self.assertTrue(body and all(ln.startswith("    ") for ln in body),
+                        "every report line in the job summary is indented, so report text cannot leave the code block")
         env["WORDS_TARGETS"] = "https://example.com/\n"
         bad = subprocess.run(["bash", "-c", script], cwd=d, env=env, capture_output=True, text=True)
         self.assertEqual(bad.returncode, 2)
@@ -351,6 +357,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(len(buf.getvalue().splitlines()), 1, buf.getvalue())
         self.assertNotIn("Traceback", buf.getvalue())
+        self.assertIn("RuntimeError", buf.getvalue())
         self.assertFalse(any(ln.lstrip().startswith("::") for ln in buf.getvalue().splitlines()), buf.getvalue())
 
 
