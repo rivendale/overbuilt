@@ -95,7 +95,7 @@ class Tests(unittest.TestCase):
             break_check.run("main", ["no-such-test-runner-xyz"], DEFAULTS, d)
         # A crash is not a failed test: exit 3 when only exit 1 means "a test failed".
         crash = [sys.executable, "-c", "import sys; sys.exit(0 if '>= 100' in open('shop.py').read() else 3)"]
-        r = break_check.run("main", crash, dict(DEFAULTS, break_fail_codes=[1], break_samples=1), d)
+        r = break_check.run("main", crash, dict(DEFAULTS, break_samples=1), d)
         self.assertEqual((r["noticed"], r["unclear"]), (0, 1), r)
         # A suite that fails for its own reasons after the first run proves nothing about the line.
         (d / "flaky.py").write_text("import os, sys\nn = os.path.exists('.ran')\nopen('.ran', 'w').close()\nsys.exit(1 if n else 0)\n")
@@ -116,7 +116,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(load_config(d)["test_ratio_budget"], 0.5)
 
     def test_a_diff_line_that_looks_like_a_file_header_cannot_redirect_the_break_check(self):
-        outside = Path(tempfile.mkdtemp(prefix="overbuilt-test-")) / "outside.py"
+        # " and " in the path makes the symlink's own diff line flippable, so the link is a real candidate.
+        outside = Path(tempfile.mkdtemp(prefix="overbuilt-test and ")) / "outside.py"
         MADE.append(outside.parent)
         outside.write_text("keep = 1 == 1\n")
         body = f"a = 1\n++ b/{outside}\nkeep = 1 == 1\n"
@@ -131,6 +132,8 @@ class Tests(unittest.TestCase):
         r = break_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, d)
         self.assertEqual({x["file"] for x in r["results"]}, {"my file.py"}, r)
         self.assertEqual(outside.read_text(), "keep = 1 == 1\n", "a file outside the repository was written")
+        self.assertTrue(any(p == "link.py" for p, rows in added_lines("main", d).items()
+                            if any(break_check.flip(t, p) for _, t in rows)), "the link must be a candidate")
 
     def test_a_script_is_still_runnable_after_its_line_was_broken_and_restored(self):
         script = "#!/usr/bin/env python3\nimport sys\nsys.exit(0 if 1 == 1 else 1)\n"

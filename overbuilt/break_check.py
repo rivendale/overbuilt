@@ -50,9 +50,9 @@ def flip(text: str, path: str = "") -> str | None:
 def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) -> tuple[str, str]:
     """('pass' | 'fail' | 'unclear' | 'timeout', the last line the command printed).
 
-    'unclear' is an exit that does not mean "a test failed": killed by a signal,
-    the shell's 126 and up (not found, not runnable), or, when break_fail_codes
-    is set, any code not in it.
+    'fail' is an exit code listed in break_fail_codes (1 unless set otherwise: what
+    most test runners use for "a test failed"). Any other non-zero exit is 'unclear':
+    a crash, a signal, a runner error. An empty list accepts every code from 1 to 125.
     """
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
@@ -66,7 +66,7 @@ def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) ->
     state = "pass" if code == 0 else "unclear" if code < 0 or code >= 126 or (fail_codes and code not in fail_codes) \
         else "fail"
     last = said[-1].strip()[:160] if said else ""
-    return state, (f"exit {code}: {last}" if state == "unclear" else last)
+    return state, (f"exit {code}, not in break_fail_codes: {last}" if state == "unclear" else last)
 
 
 def _inside(tree: Path, path: str) -> Path | None:
@@ -80,24 +80,24 @@ def _inside(tree: Path, path: str) -> Path | None:
     return f
 
 
-def _restore(tree: Path, path: str, original: bytes, mode: int) -> None:
-    """Put the file back without writing through anything the test run left in its place.
+def _put(tree: Path, path: str, data: bytes, mode: int) -> None:
+    """Write a file in the temporary copy without writing through anything a test run left there.
 
-    The bytes go to a new file beside it, which then replaces the name: a link the
-    test run swapped in is replaced, never followed. If the directory itself now
-    leads out of the worktree, nothing is written.
+    The bytes go to a new file beside it, which then replaces the name: a symlink or a
+    hard link under that name is replaced, never followed. If the directory itself now
+    leads out of the worktree, nothing is written. Used to break a line and to put it back.
     """
     f = tree / path
     try:
         if not f.parent.resolve().is_relative_to(tree.resolve()):
-            raise Fail(f"the test run moved {path} out of the temporary copy; stopped without restoring it")
+            raise Fail(f"the test run moved {path} out of the temporary copy; stopped without writing to it")
         fd, name = tempfile.mkstemp(dir=f.parent, prefix=".overbuilt-")
         with os.fdopen(fd, "wb") as fh:
-            fh.write(original)
+            fh.write(data)
         os.chmod(name, mode)  # a script must stay runnable
         os.replace(name, f)
     except OSError as e:
-        raise Fail(f"could not restore {path} in the temporary copy: {e}") from None
+        raise Fail(f"could not write {path} in the temporary copy: {e}") from None
 
 
 def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: int | None = None,
@@ -135,10 +135,10 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             cr = b"\r" if rows[n - 1].endswith(b"\r") else b""
             rows[n - 1] = mutant.encode("utf-8") + cr
             try:
-                f.write_bytes(b"\n".join(rows))
+                _put(tree, path, b"\n".join(rows), mode)
                 state, said = _run(cmd, here, timeout, codes)
             finally:
-                _restore(tree, path, original, mode)
+                _put(tree, path, original, mode)
             outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout", "unclear": "unclear"}[state]
             results.append({"file": path, "line": n, "was": text.strip(), "now": mutant.strip(),
                             "outcome": outcome, "tests_said": said if state in ("fail", "unclear") else ""})

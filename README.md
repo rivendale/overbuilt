@@ -47,9 +47,9 @@ break: broke 2 of 31 changeable lines on purpose, one at a time; the tests faile
 your test command for each, and restores the line. It works on the committed `HEAD` in a temporary git
 worktree and leaves your files alone. "unnoticed" means the tests stayed green with that line broken.
 "noticed" means the test command failed; the line under it shows what the tests said, so you can tell a
-real catch from a build error. A run killed by a signal, or one the shell could not start, is "unclear".
-If your test runner uses one exit code for failed tests (pytest uses 1), set `break_fail_codes = [1]` and
-every other exit is "unclear" too.
+real catch from a build error. Only exit code 1 counts as "a test failed", which is what pytest, unittest,
+Jest, Vitest, `go test` and RSpec use. Any other exit is "unclear": a crash, a signal, a runner error. If
+your runner uses another code (`cargo test` uses 101), list it in `break_fail_codes`.
 
 ```sh
 overbuilt process 482
@@ -106,7 +106,7 @@ Optional `.overbuilt.toml` at the repository root (for `words` and `process`, in
 test_ratio_budget = 1.0              # test lines per code line before `tests` flags a change
 break_samples = 5                    # lines `break` flips per run
 break_timeout = 300                  # seconds allowed per test run
-break_fail_codes = [1]               # exit codes that mean "a test failed"; unset, any failure counts
+break_fail_codes = [1]               # exit codes that mean "a test failed"; [] accepts any from 1 to 125
 review_words_per_changed_line = 10   # before `process` flags a pull request
 test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
 ```

@@ -25,7 +25,7 @@ DEFAULTS = {
     "test_ratio_budget": 1.0,
     "break_samples": 5,
     "break_timeout": 300,
-    "break_fail_codes": [],
+    "break_fail_codes": [1],
     "review_words_per_changed_line": 10,
 }
 
