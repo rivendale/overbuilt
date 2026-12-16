@@ -80,7 +80,7 @@ def _inside(tree: Path, path: str) -> Path | None:
     return f
 
 
-def _restore(tree: Path, path: str, original: bytes) -> None:
+def _restore(tree: Path, path: str, original: bytes, mode: int) -> None:
     """Put the file back without writing through anything the test run left in its place.
 
     The bytes go to a new file beside it, which then replaces the name: a link the
@@ -94,6 +94,7 @@ def _restore(tree: Path, path: str, original: bytes) -> None:
         fd, name = tempfile.mkstemp(dir=f.parent, prefix=".overbuilt-")
         with os.fdopen(fd, "wb") as fh:
             fh.write(original)
+        os.chmod(name, mode)  # a script must stay runnable
         os.replace(name, f)
     except OSError as e:
         raise Fail(f"could not restore {path} in the temporary copy: {e}") from None
@@ -127,7 +128,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             f = _inside(tree, path)
             if f is None:
                 continue
-            original = f.read_bytes()
+            original, mode = f.read_bytes(), f.stat().st_mode & 0o7777
             rows = original.split(b"\n")
             if n - 1 >= len(rows) or rows[n - 1].rstrip(b"\r") != text.encode("utf-8", "replace"):
                 continue  # not the line the diff showed (or not UTF-8): skip, do not guess
@@ -137,7 +138,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
                 f.write_bytes(b"\n".join(rows))
                 state, said = _run(cmd, here, timeout, codes)
             finally:
-                _restore(tree, path, original)
+                _restore(tree, path, original, mode)
             outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout", "unclear": "unclear"}[state]
             results.append({"file": path, "line": n, "was": text.strip(), "now": mutant.strip(),
                             "outcome": outcome, "tests_said": said if state in ("fail", "unclear") else ""})

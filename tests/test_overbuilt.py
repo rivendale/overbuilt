@@ -132,6 +132,15 @@ class Tests(unittest.TestCase):
         self.assertEqual({x["file"] for x in r["results"]}, {"my file.py"}, r)
         self.assertEqual(outside.read_text(), "keep = 1 == 1\n", "a file outside the repository was written")
 
+    def test_a_script_is_still_runnable_after_its_line_was_broken_and_restored(self):
+        script = "#!/usr/bin/env python3\nimport sys\nsys.exit(0 if 1 == 1 else 1)\n"
+        d = repo({"a.txt": "x\n"}, {"run.py": script})
+        (d / "run.py").chmod(0o755)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "x"],
+                       cwd=d, check=True)
+        r = break_check.run("main", ["./run.py"], DEFAULTS, d)
+        self.assertEqual([x["outcome"] for x in r["results"]], ["noticed"], r)
+
     def test_break_check_does_not_treat_a_redirect_as_a_comparison(self):
         self.assertIsNone(break_check.flip("echo hi > out.txt", "deploy.sh"))
         self.assertIsNone(break_check.flip("echo hi 2>/dev/null", "notes.py"))
