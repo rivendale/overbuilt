@@ -1,0 +1,69 @@
+"""overbuilt: find what a coding agent overbuilt. Report-only unless --strict."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from . import __version__, break_check, process_check, tests_check, words_check
+from .common import Fail, load_config
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="overbuilt", description=__doc__)
+    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("--json", action="store_true", help="print the result as JSON")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when anything is flagged")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    t = sub.add_parser("tests", help="test lines against code lines in this change, and padded tests")
+    t.add_argument("--base", default="main", help="branch or commit to compare with (default: main)")
+
+    b = sub.add_parser("break", help="break changed lines on purpose; do the tests notice?")
+    b.add_argument("--base", default="main")
+    b.add_argument("--samples", type=int, help="how many lines to break (default 5)")
+    b.add_argument("--seed", type=int, default=0)
+    b.add_argument("command", nargs=argparse.REMAINDER, help="-- then the test command")
+
+    p = sub.add_parser("process", help="review weight on one pull request (needs gh)")
+    p.add_argument("pr", help="pull request number or URL")
+    p.add_argument("--repo", help="owner/name, if not the current repository")
+
+    w = sub.add_parser("words", help="sentences on a page that a visitor did not need")
+    w.add_argument("targets", nargs="+", help="URLs or HTML/text files")
+    w.add_argument("--judge", metavar="COMMAND", help="also pipe the text to this command (any model CLI)")
+
+    a = ap.parse_args(argv)
+    try:
+        cfg = load_config()
+        flagged = False
+        if a.cmd == "tests":
+            r = tests_check.run(a.base, cfg)
+            text, flagged = tests_check.render(r), bool(r["flags"])
+        elif a.cmd == "break":
+            cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+            r = break_check.run(a.base, cmd, cfg, samples=a.samples, seed=a.seed)
+            text, flagged = break_check.render(r), r["survived"] > 0
+        elif a.cmd == "process":
+            r = process_check.run(a.pr, a.repo, cfg)
+            text, flagged = process_check.render(r), bool(r["flags"])
+        else:
+            r, parts = {}, []
+            for target in a.targets:
+                one = words_check.check(words_check.read(target))
+                judged = words_check.judge(one["text"], a.judge) if a.judge else None
+                del one["text"]
+                one["judge"] = judged
+                r[target] = one
+                parts.append(words_check.render(target, one, judged))
+                flagged = flagged or bool(one["flagged"])
+            text = "\n".join(parts)
+        print(json.dumps(r, indent=2) if a.json else text)
+        return 1 if (a.strict and flagged) else 0
+    except Fail as e:
+        print(f"overbuilt: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,121 @@
+"""Sentences on a public page that a visitor did not need.
+
+Rule-based, so it runs anywhere with no key and no model. It catches the common
+kinds, not every case: use --judge to add a model's read when one is at hand.
+"""
+from __future__ import annotations
+
+import html
+import re
+import shlex
+import subprocess
+import urllib.request
+from pathlib import Path
+
+from .common import Fail
+
+KINDS = {
+    "reassurance nobody asked for": [
+        r"\b(zero|no) (trackers?|tracking|ads|cookies|analytics|telemetry)\b", r"\bstrict csp\b",
+        r"\bwe (do not|don't|never) (collect|track|sell|store|share)\b", r"\bprivacy[- ](first|friendly|respecting)\b",
+        r"\b100% (free|safe|secure|private)\b", r"\bno (sign[- ]?up|account|login) (required|needed)\b",
+    ],
+    "disclaimer": [
+        r"\b(always|please) (verify|check|confirm|consult|do your own)\b", r"\bfor (informational|educational) purposes\b",
+        r"\bnot (financial|legal|medical|investment|professional) advice\b", r"\b(may|might|could) (not )?be (in)?accurate\b",
+        r"\bno (warranty|guarantee)\b", r"\bat your own risk\b", r"\bdo your own research\b",
+        r"\bsubject to change\b", r"\bnot affiliated with\b",
+    ],
+    "how the page was made": [
+        r"\b(vetted|verified|reviewed|curated|checked|audited|handpicked|hand-picked) (for|by|against|and)\b",
+        r"\b(last|recently) (checked|verified|reviewed|updated|refreshed)\b", r"\b(generated|written|built|made) (by|with) (an? )?(ai|llm|claude|gpt|gemini)\b",
+        r"\bai[- ]generated\b", r"\bour (process|methodology|pipeline|review process)\b", r"\bhuman[- ]reviewed\b",
+        r"\bearned (its|their) (place|shelf|spot)\b",
+    ],
+    "the page describing itself": [
+        r"\bthis (page|site|website|section|dashboard|tool) (is|was|shows|lists|contains|provides|helps|lets|allows)\b",
+        r"\b(below|here) (you'll|you will|you can) (find|see)\b", r"\bwelcome to\b", r"\bin this (section|page)\b",
+        r"\b(click|tap|select|press) (on )?(the|a|any) \w+ (below|above )?to\b", r"\bscroll down\b",
+    ],
+    "filler": [
+        r"\b(seamless(ly)?|effortless(ly)?|powerful|robust|cutting[- ]edge|state[- ]of[- ]the[- ]art|world[- ]class|next[- ]gen(eration)?)\b",
+        r"\b(simply|just|easily) (click|use|add|run|install|start)\b", r"\bunlock (the|your)\b", r"\btake .{0,20} to the next level\b",
+    ],
+}
+COMPILED = {k: [re.compile(p, re.I) for p in v] for k, v in KINDS.items()}
+
+JUDGE_PROMPT = (
+    "You are a first-time visitor to a public web page. Below is its visible text. "
+    "List every sentence that tells you something you did not need: text about how the page was made or checked, "
+    "reassurances you did not ask for, disclaimers that change nothing you would do, instructions for the obvious, "
+    "and filler. Quote each sentence, then give a reason in at most eight words. "
+    "If the page is fine, say so in one line. Do not suggest additions.\n\nPAGE TEXT:\n"
+)
+
+
+def visible_text(source: str) -> str:
+    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", source)
+    s = re.sub(r"(?is)<!--.*?-->", " ", s)
+    s = re.sub(r"(?i)</?(p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", " \n ", s)
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+    return re.sub(r"[ \t\r\f\v]+", " ", s)
+
+
+def sentences(text: str) -> list[str]:
+    parts = []
+    for block in text.split("\n"):
+        parts += re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])", block.strip())
+    return [p.strip() for p in parts if len(p.split()) >= 2]
+
+
+def read(target: str) -> str:
+    if re.match(r"https?://", target):
+        req = urllib.request.Request(target, headers={"User-Agent": "overbuilt-words-check"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.read().decode(r.headers.get_content_charset() or "utf-8", "replace")
+        except OSError as e:
+            raise Fail(f"could not fetch {target}: {e}") from None
+    p = Path(target)
+    if not p.is_file():
+        raise Fail(f"no such file: {target}")
+    return p.read_text(errors="replace")
+
+
+def check(source: str) -> dict:
+    text = visible_text(source)
+    sents = sentences(text)
+    found = []
+    for s in sents:
+        for k, rxs in COMPILED.items():
+            if any(rx.search(s) for rx in rxs):
+                found.append({"kind": k, "sentence": s if len(s) <= 220 else s[:217] + "..."})
+                break
+    total = sum(len(s.split()) for s in sents)
+    flagged = sum(len(f["sentence"].split()) for f in found)
+    return {"words": total, "sentences": len(sents), "flagged": found, "flagged_words": flagged,
+            "share": flagged / total if total else 0.0, "text": text}
+
+
+def judge(text: str, command: str) -> str:
+    """Pipe the page text and the visitor prompt to any command that reads stdin."""
+    try:
+        r = subprocess.run(shlex.split(command), input=JUDGE_PROMPT + text[:20000], capture_output=True,
+                           text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Fail(f"the judge command failed: {e}") from None
+    if r.returncode != 0:
+        raise Fail(f"the judge command exited {r.returncode}: {r.stderr.strip()[:300]}")
+    return r.stdout.strip()
+
+
+def render(target: str, r: dict, judged: str | None = None) -> str:
+    out = [f"words: {target}: {r['words']} visible words; {len(r['flagged'])} sentences a visitor did not need "
+           f"({r['share']:.0%} of the words)"]
+    for f in r["flagged"]:
+        out.append(f"  ! {f['kind']}: {f['sentence']}")
+    if not r["flagged"]:
+        out.append("  nothing flagged by the rules")
+    if judged is not None:
+        out += ["  a model's read as a visitor:"] + [f"    {ln}" for ln in judged.splitlines()]
+    return "\n".join(out)

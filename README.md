@@ -1,0 +1,126 @@
+# overbuilt
+
+Coding agents finish the task and then keep going. They add a tenth test for the same branch, a review
+step for a one-line change, and a paragraph on the page explaining how the page was made. Each addition
+looks responsible. Together they slow every later change and bury what matters.
+
+`overbuilt` measures four kinds of excess and prints what it found. It decides nothing for you.
+
+| Check | Question it answers |
+|---|---|
+| `overbuilt tests` | How much test did this change add for how much code, and which new tests repeat an old one? |
+| `overbuilt break` | If the changed code were wrong, would any test notice? |
+| `overbuilt process` | How much review did this pull request carry for what it changed? |
+| `overbuilt words` | Which sentences on this page did a visitor not need? |
+
+Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
+
+## Install
+
+```sh
+pip install git+https://github.com/rivendale/overbuilt
+```
+
+Or clone it and run `python -m overbuilt` from the checkout.
+
+## Use
+
+```sh
+overbuilt tests --base main
+```
+```
+tests: 556 test lines, 123 code lines, 108 config lines added; ratio 4.52 (budget 1); 0 new test cases
+  ! 556 test lines for 123 code lines (ratio 4.5, budget 1)
+```
+
+```sh
+overbuilt break --base main -- pytest -q
+```
+```
+break: 4 of 31 changeable lines broken on purpose; 3 caught, 1 went unnoticed
+    caught   shop.py:12  return total >= 100  ->  return total > 100
+  ! survived shop.py:31  if retries < limit:  ->  if retries <= limit:
+```
+
+`break` flips one operator or constant in a sample of the lines the change added, runs your test command
+for each, and restores the line. It works in a temporary git worktree and leaves your files alone. A line
+that "survived" is one your tests would not miss.
+
+```sh
+overbuilt process 482
+```
+```
+process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 review notes, 2140 words, 3 pushes after the first note
+  ! 2140 words of review for 45 changed lines (48 per line, budget 10)
+  ! 3 pushes after the first review note: was each round finding something new?
+```
+
+Needs the [GitHub CLI](https://cli.github.com/).
+
+```sh
+overbuilt words https://example.com/ ./dist/index.html
+```
+```
+words: https://example.com/: 134 visible words; 3 sentences a visitor did not need (31% of the words)
+  ! reassurance nobody asked for: Zero trackers · Zero ads · Strict CSP
+  ! disclaimer: Always verify upstream dependencies independently.
+  ! how the page was made: Every item here was vetted for licence clarity.
+```
+
+The rules catch five kinds: reassurance nobody asked for, disclaimers, how the page was made, the page
+describing itself, and filler. They are patterns and will miss things. To add a model's read, pass any
+command that takes text on standard input:
+
+```sh
+overbuilt words https://example.com/ --judge "llm -m your-model"
+```
+
+Every command prints a report and exits 0. Add `--strict` to exit 1 when something is flagged, and `--json`
+for machine-readable output.
+
+## In CI
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: pip install git+https://github.com/rivendale/overbuilt
+- run: overbuilt tests --base "origin/${{ github.base_ref }}"
+```
+
+Run it report-only for a week before you make anything strict. The numbers tell you where your own
+excess is; the defaults are a starting point.
+
+## Settings
+
+Optional `.overbuilt.toml` at the repository root:
+
+```toml
+test_ratio_budget = 1.0              # test lines per code line before `tests` flags a change
+break_samples = 5                    # lines `break` flips per run
+break_timeout = 300                  # seconds allowed per test run
+review_words_per_changed_line = 10   # before `process` flags a pull request
+test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
+```
+
+## For your agents
+
+[AGENTS-SNIPPET.md](AGENTS-SNIPPET.md) is a short block to paste into `AGENTS.md`, `CLAUDE.md` or any
+agent instruction file. [PRINCIPLES.md](PRINCIPLES.md) gives the reasoning and sources behind each line.
+
+## Limits
+
+- `tests` counts lines and compares test names. It cannot tell a valuable long test from a padded one.
+- `break` samples a few simple flips. A caught flip shows the tests are sensitive there. It does not show
+  the expected values are right.
+- `process` sees only what is written on the pull request.
+- `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
+
+## Related
+
+- [hsi-operator](https://github.com/rivendale/hsi-operator): keeps a person at the decision level of agent
+  work, and settles what "done" means before building.
+- [resourcehub.net](https://resourcehub.net/) and [gems.wiki](https://gems.wiki/): reviewed indexes of
+  open-source tools, including the testing and review tools this one sits beside.
+
+MIT licence.
