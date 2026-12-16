@@ -32,6 +32,12 @@ KINDS = {
         r"\b(last|recently) (checked|verified|reviewed|updated|refreshed)\b", r"\b(generated|written|built|made) (by|with) (an? )?(ai|llm|claude|gpt|gemini)\b",
         r"\bai[- ]generated\b", r"\bour (process|methodology|pipeline|review process)\b", r"\bhuman[- ]reviewed\b",
         r"\bearned (its|their) (place|shelf|spot)\b",
+        r"\bno primary source\b", r"\bcould not verify\b", r"\bnot verified,?\s*left out\b",
+        r"\bone source from each website\b",
+    ],
+    "draft or note text": [
+        r"\bwork in progress\b", r"\bdraft,\s*not published\b", r"\breference note\b",
+        r"\bunder construction\b", r"\bplaceholder\b", r"\b(?:todo|tbd)\b",
     ],
     "the page describing itself": [
         r"\bthis (page|site|website|section|dashboard|tool) (is|was|shows|lists|contains|provides|helps|lets|allows)\b",
@@ -48,8 +54,8 @@ COMPILED = {k: [re.compile(p, re.I) for p in v] for k, v in KINDS.items()}
 JUDGE_PROMPT = (
     "You are a first-time visitor to a public web page. Below is its visible text. "
     "List every sentence that tells you something you did not need: text about how the page was made or checked, "
-    "reassurances you did not ask for, disclaimers that change nothing you would do, instructions for the obvious, "
-    "and filler. Quote each sentence, then give a reason in at most eight words. "
+    "draft notes or comment-like text, reassurances you did not ask for, disclaimers that change nothing you would do, "
+    "instructions for the obvious, and filler. Quote each sentence, then give a reason in at most eight words. "
     "If the page is fine, say so in one line. Do not suggest additions.\n\nPAGE TEXT:\n"
 )
 

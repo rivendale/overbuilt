@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from overbuilt import break_check, process_check, tests_check, words_check  # noqa: E402
+from overbuilt import break_check, process_check, rules_check, tests_check, words_check  # noqa: E402
 from overbuilt.common import DEFAULTS, Fail, load_config  # noqa: E402
 
 
@@ -196,6 +196,39 @@ class Tests(unittest.TestCase):
                     ["words", f.name, "--judge", " "]):
             r = run(*bad)
             self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False), bad)
+
+    def test_rules_check_flags_long_agent_files_and_ignores_symlinks(self):
+        outside = Path(tempfile.mkdtemp(prefix="overbuilt-rules-out-")) / "secret.md"
+        MADE.append(outside.parent)
+        outside.write_text("line\n" * 200)
+        d = repo({"AGENTS.md": "rule\n" * 120, "CLAUDE.md": "short\n" * 10}, {"README.md": "hi\n"})
+        (d / "GEMINI.md").symlink_to(outside)
+        r = rules_check.run(DEFAULTS, d)
+        self.assertEqual([(f["file"], f["lines"]) for f in r["files"]], [("AGENTS.md", 120), ("CLAUDE.md", 10)])
+        self.assertEqual(len(r["flags"]), 1)
+        self.assertIn("AGENTS.md", r["flags"][0])
+        with self.assertRaises(Fail):
+            rules_check.run(dict(DEFAULTS, agent_rule_files=["../escape.md"]), d)
+        with self.assertRaises(Fail):
+            rules_check.run(dict(DEFAULTS, agent_rule_files=["bad\x00name.md"]), d)
+
+    def test_tests_check_flags_mock_heavy_additions_and_lists_new_test_names(self):
+        mock_test = ("def test_saves_order():\n    a = Mock()\n    b = MagicMock()\n"
+                     "    c = patch('db.save')\n    d = patch('mail.send')\n    assert a is not None\n")
+        d = repo({"app.py": "x = 1\n"}, {"app.py": "x = 1\n" + "y = 2\n" * 20, "tests/test_app.py": mock_test})
+        r = tests_check.run("main", DEFAULTS, d)
+        self.assertTrue(any("mocks vs" in f for f in r["flags"]), r["flags"])
+        self.assertIn("new tests: tests/test_app.py:1 test_saves_order", tests_check.render(r))
+
+    def test_words_check_catches_draft_notes_and_qa_narration(self):
+        page = ("<p>Business valuation basics: reference note.</p>"
+                "<p>No primary source was opened. Could not verify.</p>"
+                "<p>Work in progress.</p><p>Plain facts about valuation.</p>")
+        r = words_check.check(page)
+        kinds = [f["kind"] for f in r["flagged"]]
+        self.assertIn("draft or note text", kinds)
+        self.assertIn("how the page was made", kinds)
+        self.assertEqual(len(r["flagged"]), 4, r["flagged"])
 
 
 if __name__ == "__main__":

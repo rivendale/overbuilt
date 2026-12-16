@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, break_check, process_check, tests_check, words_check
+from . import __version__, break_check, process_check, rules_check, tests_check, words_check
 from .common import Fail, load_config, repo_root
 
 
@@ -34,9 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("targets", nargs="+", help="URLs or HTML/text files")
     w.add_argument("--judge", metavar="COMMAND", help="also pipe the text to this command (any model CLI)")
 
+    sub.add_parser("rules", parents=[common], help="line count of agent instruction files (AGENTS.md, CLAUDE.md, ...)")
+
     a = ap.parse_args(argv)
     try:
-        cfg = load_config(repo_root() if a.cmd in ("tests", "break") else ".")
+        cfg = load_config(repo_root() if a.cmd in ("tests", "break", "rules") else ".")
         flagged = False
         if a.cmd == "tests":
             r = tests_check.run(a.base, cfg)
@@ -49,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "process":
             r = process_check.run(a.pr, a.repo, cfg)
             text, flagged = process_check.render(r), bool(r["flags"])
+        elif a.cmd == "rules":
+            r = rules_check.run(cfg)
+            text, flagged = rules_check.render(r), bool(r["flags"])
         else:
             r, parts = {}, []
             for target in a.targets:

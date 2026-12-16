@@ -16,6 +16,8 @@ TEST_START = [
 ]
 STOP = {"test", "tests", "should", "it", "the", "a", "an", "is", "are", "when", "then", "that", "of", "to", "and",
         "at", "on", "in", "for", "with", "by", "can", "does", "returns", "works", "correctly"}
+MOCK_RE = re.compile(r"\b(?:MagicMock|AsyncMock|Mock|patch|mock\.patch|jest\.fn|vi\.fn|sinon\.stub)\s*\(")
+ASSERT_RE = re.compile(r"\b(?:assert\b|expect\s*\(|assert(?:Equal|NotEqual|True|False|In|Raises|IsNone|Greater|Less)\s*\(|t\.(?:Error|Fatal)\s*\()")
 
 
 def _name(line: str) -> str | None:
@@ -39,12 +41,18 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
     added = added_lines(base, cwd)
     lines = {"code": 0, "test": 0, "config": 0, "ignored": 0}
     new_tests: list[tuple[str, int, str]] = []
+    mock_heavy: list[tuple[str, int, int]] = []
     for path, rows in added.items():
         k = kind(path, cfg)
         real = [(n, t) for n, t in rows if t.strip()]
         lines[k] += len(real)
         if k == "test":
             new_tests += [(path, n, nm) for n, t in real if (nm := _name(t))]
+            body = "\n".join(t for _, t in real)
+            mocks = len(MOCK_RE.findall(body))
+            asserts = len(ASSERT_RE.findall(body))
+            if mocks >= 4 and mocks > asserts:
+                mock_heavy.append((path, mocks, asserts))
 
     # Tests that were there before this change, in the files it touches: a new test
     # that says the same thing as an old one in the same file is the usual padding.
@@ -83,6 +91,9 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
                     break
         seen.append((path, n, nm, tk))
 
+    for path, mocks, asserts in mock_heavy:
+        flags.append(f"{path}: {mocks} mocks vs {asserts} assertions added: check that these tests pin behaviour, not mocks")
+
     return {"lines": lines, "ratio": ratio, "budget": budget,
             "new_tests": [{"file": p, "line": n, "name": nm} for p, n, nm in new_tests], "flags": flags}
 
@@ -92,5 +103,9 @@ def render(r: dict) -> str:
     ratio = "n/a" if r["ratio"] is None else f"{r['ratio']:.2f}"
     out = [f"tests: {ln['test']} test lines, {ln['code']} code lines, {ln['config']} config lines added; "
            f"ratio {ratio} (budget {r['budget']:g}); {len(r['new_tests'])} new test cases"]
+    if r["new_tests"]:
+        names = [f"{t['file']}:{t['line']} {t['name']}" for t in r["new_tests"][:10]]
+        extra = f" (+{len(r['new_tests']) - 10} more)" if len(r["new_tests"]) > 10 else ""
+        out.append("  new tests: " + ", ".join(names) + extra)
     out += [f"  ! {f}" for f in r["flags"]] or ["  nothing flagged"]
     return "\n".join(out)

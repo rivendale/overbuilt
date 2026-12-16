@@ -27,6 +27,10 @@ DEFAULTS = {
     "break_timeout": 300,
     "break_fail_codes": [1],
     "review_words_per_changed_line": 10,
+    "agent_rule_line_budget": 100,
+    "agent_rule_files": [
+        "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md",
+    ],
 }
 
 
