@@ -269,11 +269,17 @@ class Tests(unittest.TestCase):
                "INPUT_STRICT": "false", "WORDS_TARGETS": "page.html\n", "GITHUB_STEP_SUMMARY": str(summary)}
         res = subprocess.run(["bash", "-c", script], cwd=d, env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
         self.assertIn("::stop-commands::", res.stdout)
         self.assertIn("draft or note text", summary.read_text())
         env["WORDS_TARGETS"] = "https://example.com/\n"
         bad = subprocess.run(["bash", "-c", script], cwd=d, env=env, capture_output=True, text=True)
         self.assertEqual(bad.returncode, 2)
+        self.assertEqual(bad.stderr, "", "stderr must be captured inside stop-commands, not leaked raw")
+        import re as _re
+        m = _re.search(r"::stop-commands::([0-9a-f]+)\n(.*?--local-only refuses URLs: https://example\.com/.*?)\n::\1::",
+                       bad.stdout, _re.S)
+        self.assertIsNotNone(m, bad.stdout)
 
 
 if __name__ == "__main__":

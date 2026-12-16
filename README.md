@@ -101,7 +101,7 @@ Use the bundled composite action (zero `pip install`, writes a report-only summa
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0
-- uses: rivendale/overbuilt@fbbf32f5c89c15d1d924e1de2d6ff170022e1404 # pin to the latest reviewed commit SHA
+- uses: rivendale/overbuilt@<commit-sha> # pin to a reviewed commit SHA that includes action.yml
 ```
 
 Or run the CLI directly:

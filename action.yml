@@ -46,7 +46,7 @@ runs:
         status=0
         run_check() {
           local out rc=0
-          out=$(PYTHONPATH="${ACTION_PATH}" python3 -P -m overbuilt "$@") || rc=$?
+          out=$(PYTHONPATH="${ACTION_PATH}" python3 -P -m overbuilt "$@" 2>&1) || rc=$?
           printf '::stop-commands::%s\n%s\n::%s::\n' "${stop_token}" "${out}" "${stop_token}"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf '~~~~text\n%s\n~~~~\n\n' "${out}" >> "${GITHUB_STEP_SUMMARY}"
