@@ -38,6 +38,24 @@ class Fail(Exception):
     """A problem to show the user without a traceback."""
 
 
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def safe_text(text: str) -> str:
+    """Escape control characters, line breaks, and legacy CI markers so untrusted text stays safe on one log line."""
+    def repl(m: re.Match[str]) -> str:
+        ch = m.group(0)
+        if ch == "\n":
+            return "\\n"
+        if ch == "\r":
+            return "\\r"
+        if ch == "\t":
+            return "\\t"
+        return f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}"
+
+    return _CTRL.sub(repl, text).replace("##[", "##\\[")
+
+
 def git(args: list[str], cwd: str | Path = ".") -> str:
     return git_bytes(args, cwd).decode("utf-8", "replace")
 

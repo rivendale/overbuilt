@@ -277,9 +277,50 @@ class Tests(unittest.TestCase):
         self.assertEqual(bad.returncode, 2)
         self.assertEqual(bad.stderr, "", "stderr must be captured inside stop-commands, not leaked raw")
         import re as _re
-        m = _re.search(r"::stop-commands::([0-9a-f]+)\n(.*?--local-only refuses URLs: https://example\.com/.*?)\n::\1::",
-                       bad.stdout, _re.S)
-        self.assertIsNotNone(m, bad.stdout)
+        blocks = _re.findall(r"^::stop-commands::([0-9a-f]{32})\n(.*?)\n::\1::$", bad.stdout, _re.M | _re.S)
+        self.assertTrue(
+            any("--local-only refuses URLs: https://example.com/" in body and "::stop-commands::" not in body
+                for _, body in blocks),
+            bad.stdout,
+        )
+        (d / "secrets.py").write_text("print('PLANTED_SECRETS_EXECUTED')\ndef token_hex(n): return '0' * (2 * n)\n")
+        env_py = {**env, "WORDS_TARGETS": "page.html\n", "PYTHONPATH": "."}
+        guarded = subprocess.run(["bash", "-c", script], cwd=d, env=env_py, capture_output=True, text=True)
+        self.assertEqual(guarded.returncode, 0, guarded.stderr)
+        self.assertNotIn("PLANTED_SECRETS_EXECUTED", guarded.stdout + guarded.stderr)
+        self.assertNotIn("::stop-commands::" + "0" * 32, guarded.stdout)
+
+    def test_rendered_output_escapes_newlines_in_filenames_so_cli_cannot_emit_workflow_commands(self):
+        import os
+        bad_name = "tests/test_ok\n::error::injected\r##[error]x\x9b.py"
+        d = repo({"app.py": "x = 1\n"}, {"app.py": "x = 1\n" + "y = 2\n" * 5,
+                                         bad_name: "def test_injected():\n    assert True\n"})
+        r = tests_check.run("main", DEFAULTS, d)
+        rendered = tests_check.render(r)
+        self.assertIn("\\n::error::injected\\r##\\[error]x\\x9b.py", rendered)
+        self.assertNotIn("##[", rendered)
+        self.assertFalse(any(ln.lstrip().startswith("::") for ln in rendered.splitlines()), rendered)
+        cli = subprocess.run([sys.executable, "-m", "overbuilt", "tests", "--base", "main"],
+                             cwd=d, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                             capture_output=True, text=True)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertNotIn("##[", cli.stdout)
+        self.assertFalse(any(ln.lstrip().startswith("::") for ln in cli.stdout.splitlines()), cli.stdout)
+        cli_json = subprocess.run([sys.executable, "-m", "overbuilt", "tests", "--json", "--base", "main"],
+                                  cwd=d, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                                  capture_output=True, text=True)
+        self.assertEqual(cli_json.returncode, 0, cli_json.stderr)
+        self.assertNotIn("##[", cli_json.stdout)
+        self.assertEqual(json.loads(cli_json.stdout)["new_tests"][0]["file"], bad_name)
+        judged = words_check.render("a", {"words": 0, "flagged": [], "share": 0.0}, "first\n::notice::x\n##[error]y")
+        self.assertNotIn("##[", judged)
+        self.assertFalse(any(ln.lstrip().startswith("::") for ln in judged.splitlines()), judged)
+        arg_err = subprocess.run([sys.executable, "-m", "overbuilt", "tests", "--bad\n::error::arg"],
+                                 cwd=d, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                                 capture_output=True, text=True)
+        self.assertEqual(arg_err.returncode, 2)
+        self.assertEqual(len(arg_err.stderr.splitlines()), 1, arg_err.stderr)
+        self.assertFalse(any(ln.lstrip().startswith("::") for ln in arg_err.stderr.splitlines()), arg_err.stderr)
 
 
 if __name__ == "__main__":

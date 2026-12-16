@@ -13,7 +13,7 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
-from .common import Fail
+from .common import Fail, safe_text
 
 KINDS = {
     "reassurance nobody asked for": [
@@ -163,13 +163,13 @@ def judge(text: str, command: str) -> str:
 
 
 def render(target: str, r: dict, judged: str | None = None) -> str:
-    out = [f"words: {target}: {r['words']} visible words; {len(r['flagged'])} sentences a visitor did not need "
+    out = [f"words: {safe_text(target)}: {r['words']} visible words; {len(r['flagged'])} sentences a visitor did not need "
            f"({r['share']:.0%} of the words)"]
     for f in r["flagged"]:
         shown = f["sentence"] if len(f["sentence"]) <= 220 else f["sentence"][:217] + "..."
-        out.append(f"  ! {f['kind']}: {shown}")
+        out.append(f"  ! {f['kind']}: {safe_text(shown)}")
     if not r["flagged"]:
         out.append("  nothing flagged by the rules")
     if judged is not None:
-        out += ["  a model's read as a visitor:"] + [f"    {ln}" for ln in judged.splitlines()]
+        out += ["  a model's read as a visitor:"] + [f"    | {safe_text(ln)}" for ln in judged.splitlines()]
     return "\n".join(out)

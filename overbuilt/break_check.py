@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .common import Fail, added_lines, git, kind, repo_root
+from .common import Fail, added_lines, git, kind, repo_root, safe_text
 
 # (pattern, replacement). The first that matches a line is used.
 FLIPS = [
@@ -193,9 +193,9 @@ def render(r: dict) -> str:
            f"ended unclear for {r['unclear']}"]
     for x in r["results"]:
         mark = " " if x["outcome"] == "noticed" else "?" if x["outcome"] == "unclear" else "!"
-        out.append(f"  {mark} {x['outcome']:9} {x['file']}:{x['line']}  {x['was']}  ->  {x['now']}")
+        out.append(f"  {mark} {x['outcome']:9} {safe_text(x['file'])}:{x['line']}  {safe_text(x['was'])}  ->  {safe_text(x['now'])}")
         if x["tests_said"]:
-            out.append(f"              tests said: {x['tests_said']}")
+            out.append(f"              tests said: {safe_text(x['tests_said'])}")
     if r["left_behind"]:
-        out.append(f"  a temporary worktree could not be removed: git worktree remove --force {r['left_behind']}")
+        out.append(f"  a temporary worktree could not be removed: git worktree remove --force {safe_text(r['left_behind'])}")
     return "\n".join(out)

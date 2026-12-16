@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .common import Fail, repo_root
+from .common import Fail, repo_root, safe_text
 
 
 def _safe_path(root: Path, rel: str) -> Path | None:
@@ -52,7 +52,7 @@ def run(cfg: dict, cwd: str | Path = ".") -> dict:
 def render(r: dict) -> str:
     if not r["files"]:
         return f"rules: no agent instruction files found (budget {r['budget']} lines)"
-    summary = ", ".join(f"{f['file']} {f['lines']}L" for f in r["files"])
+    summary = ", ".join(f"{safe_text(f['file'])} {f['lines']}L" for f in r["files"])
     out = [f"rules: {summary} (budget {r['budget']} lines)"]
-    out += [f"  ! {f}" for f in r["flags"]] or ["  nothing flagged"]
+    out += [f"  ! {safe_text(f)}" for f in r["flags"]] or ["  nothing flagged"]
     return "\n".join(out)

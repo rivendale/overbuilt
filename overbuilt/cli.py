@@ -6,11 +6,16 @@ import json
 import sys
 
 from . import __version__, break_check, process_check, rules_check, tests_check, words_check
-from .common import Fail, load_config, repo_root
+from .common import Fail, load_config, repo_root, safe_text
+
+
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, f"overbuilt: {safe_text(message)}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="overbuilt", description=__doc__)
+    ap = _SafeArgumentParser(prog="overbuilt", description=__doc__)
     ap.add_argument("--version", action="version", version=__version__)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -66,13 +71,13 @@ def main(argv: list[str] | None = None) -> int:
                 parts.append(words_check.render(target, one, judged))
                 flagged = flagged or bool(one["flagged"])
             text = "\n".join(parts)
-        print(json.dumps(r, indent=2) if a.json else text)
+        print(json.dumps(r, indent=2).replace("##[", "\\u0023\\u0023[") if a.json else text)
         return 1 if (a.strict and flagged) else 0
     except Fail as e:
-        print(f"overbuilt: {e}", file=sys.stderr)
+        print(f"overbuilt: {safe_text(str(e))}", file=sys.stderr)
         return 2
     except UnicodeError as e:
-        print(f"overbuilt: could not read text as UTF-8: {e}", file=sys.stderr)
+        print(f"overbuilt: could not read text as UTF-8: {safe_text(str(e))}", file=sys.stderr)
         return 2
 
 

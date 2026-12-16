@@ -152,7 +152,9 @@ gives the reasoning and sources behind each rule.
 
 ## Limits
 
-- `tests` counts lines and compares test names. It cannot tell a valuable long test from a padded one.
+- `tests` counts lines, compares test names, and counts mock and assertion calls with regex heuristics
+  (comments and string literals are included, and not every assertion style is recognized). It cannot tell
+  a valuable long test from a padded one.
 - `break` samples a few simple flips. A noticed flip means the test command passed before and after, and
   failed with that one line changed. Read what the tests said: a build error is a failure too. It does
   not show the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed

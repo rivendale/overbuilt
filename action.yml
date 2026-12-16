@@ -42,7 +42,7 @@ runs:
           strict_args=(--strict)
         fi
 
-        stop_token=$(python3 -P -c 'import secrets; print(secrets.token_hex(16))')
+        stop_token=$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')
         status=0
         run_check() {
           local out rc=0

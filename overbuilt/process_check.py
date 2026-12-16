@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 
-from .common import DEFAULTS, Fail, kind
+from .common import DEFAULTS, Fail, kind, safe_text
 
 FIELDS = "number,title,additions,deletions,files,comments,reviews,commits,createdAt,mergedAt,closedAt"
 
@@ -66,5 +66,5 @@ def render(r: dict) -> str:
            f"(code {k['code']}, test {k['test']}, config {k['config']}, other {k['ignored']}); "
            f"{r['notes']} notes (comments and review summaries, the author's included), {r['note_words']} words, "
            f"{r['commits_after_first_note']} commits after the first note"]
-    out += [f"  ! {f}" for f in r["flags"]] or ["  nothing flagged"]
+    out += [f"  ! {safe_text(f)}" for f in r["flags"]] or ["  nothing flagged"]
     return "\n".join(out)

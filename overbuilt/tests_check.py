@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .common import Fail, added_lines, git, kind, merge_base, repo_root
+from .common import Fail, added_lines, git, kind, merge_base, repo_root, safe_text
 
 # A line that starts a test case, in the common languages. Group 1 is its name.
 TEST_START = [
@@ -104,8 +104,8 @@ def render(r: dict) -> str:
     out = [f"tests: {ln['test']} test lines, {ln['code']} code lines, {ln['config']} config lines added; "
            f"ratio {ratio} (budget {r['budget']:g}); {len(r['new_tests'])} new test cases"]
     if r["new_tests"]:
-        names = [f"{t['file']}:{t['line']} {t['name']}" for t in r["new_tests"][:10]]
+        names = [f"{safe_text(t['file'])}:{t['line']} {safe_text(t['name'])}" for t in r["new_tests"][:10]]
         extra = f" (+{len(r['new_tests']) - 10} more)" if len(r["new_tests"]) > 10 else ""
         out.append("  new tests: " + ", ".join(names) + extra)
-    out += [f"  ! {f}" for f in r["flags"]] or ["  nothing flagged"]
+    out += [f"  ! {safe_text(f)}" for f in r["flags"]] or ["  nothing flagged"]
     return "\n".join(out)
