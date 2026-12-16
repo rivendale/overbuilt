@@ -69,27 +69,48 @@ def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) ->
     return state, (f"exit {code}, not in break_fail_codes: {last}" if state == "unclear" else last)
 
 
-def _inside(tree: Path, path: str) -> Path | None:
+def _inside(copy: Copy, path: str) -> Path | None:
     """The file to edit, only if it is a regular file that really lies inside the worktree."""
-    f = tree / path
+    f = copy.tree / path
     try:
-        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(tree.resolve()):
+        if f.is_symlink() or not f.is_file() or not copy.holds(f.parent):
             return None
     except OSError:
         return None
     return f
 
 
-def _put(tree: Path, path: str, data: bytes, mode: int) -> None:
+class Copy:
+    """The temporary worktree, pinned to what it was when it was made.
+
+    A test run is the user's own command, but it runs inside the copy and may move
+    things. Every write first checks that the copy is still the same directory (same
+    place, same inode, not a link), so a swapped root can never lead a write elsewhere.
+    """
+
+    def __init__(self, tree: Path):
+        self.tree = tree
+        self.real = tree.resolve()
+        self.inode = os.lstat(tree).st_ino
+
+    def holds(self, directory: Path) -> bool:
+        try:
+            return (not self.tree.is_symlink() and os.lstat(self.tree).st_ino == self.inode
+                    and self.tree.resolve() == self.real and directory.resolve().is_relative_to(self.real))
+        except OSError:
+            return False
+
+
+def _put(copy: Copy, path: str, data: bytes, mode: int) -> None:
     """Write a file in the temporary copy without writing through anything a test run left there.
 
     The bytes go to a new file beside it, which then replaces the name: a symlink or a
     hard link under that name is replaced, never followed. If the directory itself now
     leads out of the worktree, nothing is written. Used to break a line and to put it back.
     """
-    f = tree / path
+    f = copy.tree / path
     try:
-        if not f.parent.resolve().is_relative_to(tree.resolve()):
+        if not copy.holds(f.parent):
             raise Fail(f"the test run moved {path} out of the temporary copy; stopped without writing to it")
         fd, name = tempfile.mkstemp(dir=f.parent, prefix=".overbuilt-")
         with os.fdopen(fd, "wb") as fh:
@@ -118,6 +139,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     results = []
     try:
         git(["worktree", "add", "--detach", str(tree), "HEAD"], cwd)
+        copy = Copy(tree)
         # Run from the same place inside the copy as the user stood in the repository.
         here = tree / Path(cwd).resolve().relative_to(root.resolve())
         state, said = _run(cmd, here, timeout, codes)
@@ -125,7 +147,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             raise Fail("the test command does not pass on the unchanged commit "
                        f"({'timed out' if state == 'timeout' else 'it said: ' + said}); nothing was measured")
         for path, n, text, mutant in picked:
-            f = _inside(tree, path)
+            f = _inside(copy, path)
             if f is None:
                 continue
             original, mode = f.read_bytes(), f.stat().st_mode & 0o7777
@@ -135,10 +157,10 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             cr = b"\r" if rows[n - 1].endswith(b"\r") else b""
             rows[n - 1] = mutant.encode("utf-8") + cr
             try:
-                _put(tree, path, b"\n".join(rows), mode)
+                _put(copy, path, b"\n".join(rows), mode)
                 state, said = _run(cmd, here, timeout, codes)
             finally:
-                _put(tree, path, original, mode)
+                _put(copy, path, original, mode)
             outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout", "unclear": "unclear"}[state]
             results.append({"file": path, "line": n, "was": text.strip(), "now": mutant.strip(),
                             "outcome": outcome, "tests_said": said if state in ("fail", "unclear") else ""})

@@ -135,6 +135,20 @@ class Tests(unittest.TestCase):
         self.assertTrue(any(p == "link.py" for p, rows in added_lines("main", d).items()
                             if any(break_check.flip(t, p) for _, t in rows)), "the link must be a candidate")
 
+    def test_a_test_run_that_swaps_the_copy_for_the_real_checkout_cannot_overwrite_your_work(self):
+        code = "ok = 1 == 1\n"
+        d = repo({"a.txt": "x\n"}, {"shop.py": code})
+        swap = ("import os\nhere = os.getcwd()\nif '!=' in open('shop.py').read() and not os.path.islink(here):\n"
+                f"    os.rename(here, here + '.moved'); os.symlink({str(d)!r}, here)\n")
+        (d / "t.py").write_text(swap)
+        subprocess.run(["git", "add", "t.py"], cwd=d, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "t"],
+                       cwd=d, check=True)
+        (d / "shop.py").write_text("ok = 1 == 1  # uncommitted work\n")
+        with self.assertRaises(Fail):
+            break_check.run("main", [sys.executable, "t.py"], dict(DEFAULTS, break_samples=1), d)
+        self.assertIn("uncommitted work", (d / "shop.py").read_text())
+
     def test_a_script_is_still_runnable_after_its_line_was_broken_and_restored(self):
         script = "#!/usr/bin/env python3\nimport sys\nsys.exit(0 if 1 == 1 else 1)\n"
         d = repo({"a.txt": "x\n"}, {"run.py": script})
