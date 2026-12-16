@@ -37,31 +37,34 @@ tests: 556 test lines, 123 code lines, 108 config lines added; ratio 4.52 (budge
 overbuilt break --base main -- pytest -q
 ```
 ```
-break: 4 of 31 changeable lines broken on purpose; 3 caught, 1 went unnoticed
-    caught   shop.py:12  return total >= 100  ->  return total > 100
-  ! survived shop.py:31  if retries < limit:  ->  if retries <= limit:
+break: broke 2 of 31 changeable lines on purpose, one at a time; the tests failed for 1, stayed green for 1, timed out for 0
+    noticed   shop.py:12  return total >= 100  ->  return total > 100
+              tests said: FAILED tests/test_shop.py::test_boundary - assert False
+  ! unnoticed shop.py:31  if retries < limit:  ->  if retries <= limit:
 ```
 
-`break` flips one operator or constant in a sample of the lines the change added, runs your test command
-for each, and restores the line. It works in a temporary git worktree and leaves your files alone. A line
-that "survived" is one your tests would not miss.
+`break` flips one operator or constant in a sample of the lines the change added (five by default), runs
+your test command for each, and restores the line. It works on the committed `HEAD` in a temporary git
+worktree and leaves your files alone. "unnoticed" means the tests stayed green with that line broken.
+"noticed" means the test command failed; the line under it shows what the tests said, so you can tell a
+real catch from a build error.
 
 ```sh
 overbuilt process 482
 ```
 ```
-process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 review notes, 2140 words, 3 pushes after the first note
-  ! 2140 words of review for 45 changed lines (48 per line, budget 10)
-  ! 3 pushes after the first review note: was each round finding something new?
+process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 notes (comments and review summaries, the author's included), 2140 words, 3 commits after the first note
+  ! 2140 words of notes for 45 changed lines (48 per line, budget 10)
+  ! 3 commits after the first note: was each round finding something new?
 ```
 
-Needs the [GitHub CLI](https://cli.github.com/).
+Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted.
 
 ```sh
 overbuilt words https://example.com/ ./dist/index.html
 ```
 ```
-words: https://example.com/: 134 visible words; 3 sentences a visitor did not need (31% of the words)
+words: https://example.com/: 134 visible words; 3 sentences a visitor did not need (16% of the words)
   ! reassurance nobody asked for: Zero trackers · Zero ads · Strict CSP
   ! disclaimer: Always verify upstream dependencies independently.
   ! how the page was made: Every item here was vetted for licence clarity.
@@ -75,8 +78,8 @@ command that takes text on standard input:
 overbuilt words https://example.com/ --judge "llm -m your-model"
 ```
 
-Every command prints a report and exits 0. Add `--strict` to exit 1 when something is flagged, and `--json`
-for machine-readable output.
+Every command prints a report and exits 0. After the subcommand, add `--strict` to exit 1 when the rules
+flag something, or `--json` for machine-readable output. A command that could not run exits 2.
 
 ## In CI
 
@@ -85,7 +88,9 @@ for machine-readable output.
   with:
     fetch-depth: 0
 - run: pip install git+https://github.com/rivendale/overbuilt
-- run: overbuilt tests --base "origin/${{ github.base_ref }}"
+- run: overbuilt tests --base "origin/$BASE"
+  env:
+    BASE: ${{ github.base_ref }}
 ```
 
 Run it report-only for a week before you make anything strict. The numbers tell you where your own
@@ -93,7 +98,7 @@ excess is; the defaults are a starting point.
 
 ## Settings
 
-Optional `.overbuilt.toml` at the repository root:
+Optional `.overbuilt.toml` at the repository root (for `words` and `process`, in the directory you run from):
 
 ```toml
 test_ratio_budget = 1.0              # test lines per code line before `tests` flags a change
@@ -111,10 +116,14 @@ agent instruction file. [PRINCIPLES.md](PRINCIPLES.md) gives the reasoning and s
 ## Limits
 
 - `tests` counts lines and compares test names. It cannot tell a valuable long test from a padded one.
-- `break` samples a few simple flips. A caught flip shows the tests are sensitive there. It does not show
-  the expected values are right.
-- `process` sees only what is written on the pull request.
+- `break` samples a few simple flips. A noticed flip shows the tests are sensitive there. It does not show
+  the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed
+  dependencies have to be reachable from there. All flips share one checkout: a test run that leaves
+  files behind can affect the next.
+- `process` sees only the comments and review summaries on the pull request, and counts the author's too.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
+  It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
+  command without tools for pages you do not control.
 
 ## Related
 

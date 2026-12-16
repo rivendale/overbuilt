@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from overbuilt import break_check, process_check, tests_check, words_check  # noqa: E402
-from overbuilt.common import DEFAULTS  # noqa: E402
+from overbuilt.common import DEFAULTS, Fail  # noqa: E402
 
 
 MADE: list[Path] = []
@@ -70,22 +70,49 @@ class Tests(unittest.TestCase):
                   "tests/test_shop.py": "def test_free_shipping_at_boundary():\n    assert True\n\n\n"
                                         "def test_free_shipping_boundary():\n    assert True\n"})
         flags = tests_check.run("main", DEFAULTS, d)["flags"]
-        self.assertTrue(any("reads like the existing test" in f for f in flags), flags)
+        self.assertEqual(len(flags), 1, flags)
+        self.assertIn("'test_free_shipping_boundary' reads like the existing test 'test_free_shipping_at_boundary'", flags[0])
 
     def test_break_check_tells_a_suite_that_notices_from_one_that_does_not(self):
         cmd = [sys.executable, "-c", "import runpy, sys; sys.path.insert(0, '.'); "
                "runpy.run_path('tests/test_shop.py', run_name='__main__')"]
-        for test_file, expect_survivors in ((GOOD_TEST, 0), (WEAK_TEST, 1)):
+        for test_file, outcome in ((GOOD_TEST, "noticed"), (WEAK_TEST, "unnoticed")):
             d = repo({"shop.py": "x = 1\n"}, {"shop.py": SHOP, "tests/test_shop.py": test_file})
             r = break_check.run("main", cmd, DEFAULTS, d)
-            self.assertEqual(len(r["results"]), 1, r)
-            self.assertEqual(r["survived"], expect_survivors, r)
-            status = subprocess.run(["git", "status", "--porcelain"], cwd=d, capture_output=True, text=True).stdout
-            self.assertEqual(status, "", "the working tree must be left alone")
+            self.assertEqual([x["outcome"] for x in r["results"]], [outcome], r)
+            self.assertEqual((d / "shop.py").read_text(), SHOP, "the working tree must be left alone")
+            trees = subprocess.run(["git", "worktree", "list"], cwd=d, capture_output=True, text=True).stdout
+            self.assertEqual(len(trees.splitlines()), 1, "no worktree may be left behind")
+
+    def test_break_check_reports_a_timeout_and_a_missing_command_as_what_they_are(self):
+        d = repo({"shop.py": "x = 1\n"}, {"shop.py": SHOP, "slow.py": "import os, time\n"
+                 "time.sleep(0 if '>= 100' in open('shop.py').read() else 30)\n"})
+        r = break_check.run("main", [sys.executable, "slow.py"], dict(DEFAULTS, break_timeout=2, break_samples=1), d)
+        self.assertEqual((r["noticed"], r["unnoticed"], r["timeout"]), (0, 0, 1), r)
+        with self.assertRaises(Fail):
+            break_check.run("main", ["no-such-test-runner-xyz"], DEFAULTS, d)
+
+    def test_a_diff_line_that_looks_like_a_file_header_cannot_redirect_the_break_check(self):
+        outside = Path(tempfile.mkdtemp(prefix="overbuilt-test-")) / "outside.py"
+        MADE.append(outside.parent)
+        outside.write_text("keep = 1 == 1\n")
+        body = f"a = 1\n++ b/{outside}\nkeep = 1 == 1\n"
+        d = repo({"my file.py": "a = 1\n"}, {"my file.py": body, "link.py": ""})
+        (d / "link.py").unlink()
+        (d / "link.py").symlink_to(outside)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "link"],
+                       cwd=d, check=True)
+        from overbuilt.common import added_lines
+        self.assertEqual(added_lines("main", d)["my file.py"],
+                         [(2, f"++ b/{outside}"), (3, "keep = 1 == 1")])
+        r = break_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, d)
+        self.assertEqual({x["file"] for x in r["results"]}, {"my file.py"}, r)
+        self.assertEqual(outside.read_text(), "keep = 1 == 1\n", "a file outside the repository was written")
 
     def test_break_check_does_not_treat_a_redirect_as_a_comparison(self):
-        self.assertIsNone(break_check.flip('echo hi 2>/dev/null'))
-        self.assertEqual(break_check.flip("if a > b:"), "if a >= b:")
+        self.assertIsNone(break_check.flip("echo hi > out.txt", "deploy.sh"))
+        self.assertIsNone(break_check.flip("echo hi 2>/dev/null", "notes.py"))
+        self.assertEqual(break_check.flip("if a > b:", "shop.py"), "if a >= b:")
 
     def test_process_check_flags_review_longer_than_the_change(self):
         note = {"body": "word " * 400, "createdAt": "2026-01-02T00:00:00Z"}
@@ -93,11 +120,10 @@ class Tests(unittest.TestCase):
               "files": [{"path": "README.md", "additions": 10, "deletions": 2}],
               "comments": [note, note], "reviews": [], "commits": [{"committedDate": "2026-01-01T00:00:00Z"}]}
         flags = process_check.measure(pr)["flags"]
-        self.assertTrue(any("words of review" in f for f in flags), flags)
-        self.assertTrue(any("docs or tests only" in f for f in flags), flags)
+        self.assertTrue(any("800 words of notes for 12 changed lines" in f for f in flags), flags)
+        self.assertTrue(any("no code or config changed" in f for f in flags), flags)
         pr["comments"] = [{"body": "looks right", "createdAt": "2026-01-02T00:00:00Z"}]
-        pr["files"] = [{"path": "shop.py", "additions": 10, "deletions": 2}]
-        self.assertEqual(process_check.measure(pr)["flags"], [])
+        self.assertEqual(process_check.measure(pr)["flags"], [], "a short note on the same change is fine")
 
     def test_words_check_finds_what_a_visitor_did_not_need_and_leaves_plain_copy_alone(self):
         page = ("<html><head><title>x</title><style>p{}</style></head><body><h1>Maps of the coast</h1>"
@@ -106,7 +132,7 @@ class Tests(unittest.TestCase):
         r = words_check.check(page)
         kinds = [f["kind"] for f in r["flagged"]]
         self.assertEqual(sorted(kinds), ["disclaimer", "reassurance nobody asked for"], r["flagged"])
-        self.assertEqual(words_check.check("<p>Forty hand-drawn charts from Maine to Georgia.</p>")["flagged"], [])
+        self.assertEqual(r["words"], 18, "script and style text is not what a visitor reads")
 
     def test_the_command_line_reports_and_only_fails_when_asked_to(self):
         with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False) as f:
@@ -114,7 +140,7 @@ class Tests(unittest.TestCase):
         MADE.append(Path(f.name))
         run = lambda *a: subprocess.run([sys.executable, "-m", "overbuilt", *a], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(run("words", f.name).returncode, 0)
-        strict = run("--strict", "--json", "words", f.name)
+        strict = run("words", "--strict", "--json", f.name)
         self.assertEqual(strict.returncode, 1)
         self.assertEqual(len(json.loads(strict.stdout)[f.name]["flagged"]), 2)
         self.assertEqual(run("words", "/no/such/file.html").returncode, 2)

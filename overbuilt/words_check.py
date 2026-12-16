@@ -65,7 +65,7 @@ def sentences(text: str) -> list[str]:
     parts = []
     for block in text.split("\n"):
         parts += re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])", block.strip())
-    return [p.strip() for p in parts if len(p.split()) >= 2]
+    return [p.strip() for p in parts if p.strip()]
 
 
 def read(target: str) -> str:
@@ -73,9 +73,13 @@ def read(target: str) -> str:
         req = urllib.request.Request(target, headers={"User-Agent": "overbuilt-words-check"})
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
-                return r.read().decode(r.headers.get_content_charset() or "utf-8", "replace")
+                body, charset = r.read(), r.headers.get_content_charset() or "utf-8"
         except OSError as e:
             raise Fail(f"could not fetch {target}: {e}") from None
+        try:
+            return body.decode(charset, "replace")
+        except LookupError:  # a charset name Python does not know
+            return body.decode("utf-8", "replace")
     p = Path(target)
     if not p.is_file():
         raise Fail(f"no such file: {target}")
@@ -89,7 +93,7 @@ def check(source: str) -> dict:
     for s in sents:
         for k, rxs in COMPILED.items():
             if any(rx.search(s) for rx in rxs):
-                found.append({"kind": k, "sentence": s if len(s) <= 220 else s[:217] + "..."})
+                found.append({"kind": k, "sentence": s})
                 break
     total = sum(len(s.split()) for s in sents)
     flagged = sum(len(f["sentence"].split()) for f in found)
@@ -113,7 +117,8 @@ def render(target: str, r: dict, judged: str | None = None) -> str:
     out = [f"words: {target}: {r['words']} visible words; {len(r['flagged'])} sentences a visitor did not need "
            f"({r['share']:.0%} of the words)"]
     for f in r["flagged"]:
-        out.append(f"  ! {f['kind']}: {f['sentence']}")
+        shown = f["sentence"] if len(f["sentence"]) <= 220 else f["sentence"][:217] + "..."
+        out.append(f"  ! {f['kind']}: {shown}")
     if not r["flagged"]:
         out.append("  nothing flagged by the rules")
     if judged is not None:

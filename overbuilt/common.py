@@ -33,22 +33,41 @@ class Fail(Exception):
 
 
 def git(args: list[str], cwd: str | Path = ".") -> str:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return git_bytes(args, cwd).decode("utf-8", "replace")
+
+
+def git_bytes(args: list[str], cwd: str | Path = ".") -> bytes:
+    try:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    except OSError as e:
+        raise Fail(f"could not run git: {e}") from None
     if r.returncode != 0:
-        raise Fail(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+        raise Fail(f"git {' '.join(args[:3])} failed: {r.stderr.decode('utf-8', 'replace').strip()}")
     return r.stdout
+
+
+def repo_root(cwd: str | Path = ".") -> Path:
+    return Path(git(["rev-parse", "--show-toplevel"], cwd).strip())
 
 
 def load_config(root: str | Path = ".") -> dict:
     cfg = dict(DEFAULTS)
     f = Path(root) / ".overbuilt.toml"
     if f.exists():
-        with open(f, "rb") as fh:
-            user = tomllib.load(fh)
-        unknown = set(user) - set(DEFAULTS)
-        if unknown:
-            raise Fail(f".overbuilt.toml: unknown keys {sorted(unknown)}")
-        cfg.update(user)
+        try:
+            with open(f, "rb") as fh:
+                user = tomllib.load(fh)
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            raise Fail(f".overbuilt.toml: {e}") from None
+        for key, value in user.items():
+            if key not in DEFAULTS:
+                raise Fail(f".overbuilt.toml: unknown key '{key}'")
+            want = type(DEFAULTS[key])
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool) if want in (int, float) \
+                else isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if not ok:
+                raise Fail(f".overbuilt.toml: '{key}' has the wrong type")
+            cfg[key] = value
     return cfg
 
 
@@ -68,23 +87,62 @@ def kind(path: str, cfg: dict) -> str:
 
 
 def merge_base(base: str, cwd: str | Path = ".") -> str:
-    return git(["merge-base", base, "HEAD"], cwd).strip()
+    # --end-of-options: a base that starts with a dash is a revision, never a git flag.
+    commit = git(["rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}"], cwd).strip()
+    return git(["merge-base", commit, "HEAD"], cwd).strip()
+
+
+def changed_files(base: str, cwd: str | Path = ".") -> list[tuple[str | None, str]]:
+    """(old path or None, new path) for each file this change adds, edits or renames."""
+    raw = git_bytes(["diff", "--name-status", "-z", "-M", merge_base(base, cwd), "HEAD"], cwd)
+    parts = raw.decode("utf-8", "surrogateescape").split("\0")
+    out, i = [], 0
+    while i < len(parts) and parts[i]:
+        status = parts[i]
+        if status[0] in "RC":
+            out.append((parts[i + 1] if status[0] == "R" else None, parts[i + 2]))
+            i += 3
+        else:
+            if status[0] != "D":
+                out.append((None, parts[i + 1]))
+            i += 2
+    return out
+
+
+HUNK = re.compile(rb"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def added_lines(base: str, cwd: str | Path = ".") -> dict[str, list[tuple[int, str]]]:
-    """For each changed file: the (line number, text) of every line this change adds."""
-    out = git(["diff", "--unified=0", "--no-color", "--no-renames", merge_base(base, cwd), "HEAD"], cwd)
+    """For each changed file: the (line number, text) of every line this change adds.
+
+    File names come from git's NUL-separated list, never from the patch text, and
+    each hunk is read by its declared line counts: a line of content that looks
+    like a patch header is still content.
+    """
+    mb = merge_base(base, cwd)
     files: dict[str, list[tuple[int, str]]] = {}
-    cur, n = None, 0
-    for line in out.splitlines():
-        if line.startswith("+++ "):
-            cur = None if line[4:] == "/dev/null" else line[6:]
-            if cur is not None:
-                files.setdefault(cur, [])
-        elif line.startswith("@@"):
-            m = re.match(r"@@ -\S+ \+(\d+)", line)
-            n = int(m.group(1)) if m else 0
-        elif cur is not None and line.startswith("+") and not line.startswith("+++"):
-            files[cur].append((n, line[1:]))
-            n += 1
+    for old, new in changed_files(base, cwd):
+        paths = [p for p in (old, new) if p]
+        raw = git_bytes(["diff", "--unified=0", "--no-color", "-M", mb, "HEAD", "--", *paths], cwd)
+        rows: list[tuple[int, str]] = []
+        lines = raw.split(b"\n")
+        i = 0
+        while i < len(lines):
+            m = HUNK.match(lines[i])
+            i += 1
+            if not m:
+                continue
+            minus = int(m.group(1)) if m.group(1) is not None else 1
+            n = int(m.group(2))
+            plus = int(m.group(3)) if m.group(3) is not None else 1
+            while (minus or plus) and i < len(lines):
+                ln = lines[i]
+                i += 1
+                if ln.startswith(b"-") and minus:
+                    minus -= 1
+                elif ln.startswith(b"+") and plus:
+                    plus -= 1
+                    rows.append((n, ln[1:].rstrip(b"\r").decode("utf-8", "replace")))
+                    n += 1
+        files[new] = rows
     return files

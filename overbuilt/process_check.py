@@ -1,7 +1,8 @@
-"""How much review and ceremony did one pull request carry, against how much it changed.
+"""How much discussion did one pull request carry, against how much it changed.
 
-Reads the pull request through the GitHub CLI (`gh`). It reports weight; it does
-not judge whether a given review was worth having.
+Reads the pull request through the GitHub CLI (`gh`): its comments and review
+summaries, whoever wrote them. Inline review comments are not counted. It
+reports weight; it does not judge whether a given review was worth having.
 """
 from __future__ import annotations
 
@@ -35,23 +36,23 @@ def measure(pr: dict, cfg: dict | None = None) -> dict:
     notes = [n for n in notes if n.strip()]
     words = sum(len(n.split()) for n in notes)
     commits = pr.get("commits") or []
-    first_note = min((c.get("createdAt") or "" for c in pr.get("comments") or []), default="")
-    first_note = min([first_note] + [r.get("submittedAt") or "" for r in pr.get("reviews") or []],
-                     key=lambda s: s or "9") or ""
+    stamps = [c.get("createdAt") for c in pr.get("comments") or [] if (c.get("body") or "").strip()]
+    stamps += [r.get("submittedAt") for r in pr.get("reviews") or [] if (r.get("body") or "").strip()]
+    first_note = min((t for t in stamps if t), default="")
     rounds = sum(1 for c in commits if first_note and (c.get("committedDate") or "") > first_note)
     per_line = words / changed if changed else float(words)
     limit = float(cfg["review_words_per_changed_line"])
 
     flags = []
     if changed and per_line > limit:
-        flags.append(f"{words} words of review for {changed} changed lines "
+        flags.append(f"{words} words of notes for {changed} changed lines "
                      f"({per_line:.0f} per line, budget {limit:g})")
     if changed and not kinds["code"] and not kinds["config"] and len(notes) > 1:
-        flags.append(f"no code or config changed (docs or tests only), yet {len(notes)} review notes were written")
+        flags.append(f"no code or config changed, yet {len(notes)} notes were written on the pull request")
     if rounds > 2:
-        flags.append(f"{rounds} pushes after the first review note: was each round finding something new?")
+        flags.append(f"{rounds} commits after the first note: was each round finding something new?")
     return {"number": pr.get("number"), "title": pr.get("title"), "changed_lines": changed, "by_kind": kinds,
-            "review_notes": len(notes), "review_words": words, "pushes_after_first_note": rounds,
+            "notes": len(notes), "note_words": words, "commits_after_first_note": rounds,
             "words_per_changed_line": per_line, "flags": flags}
 
 
@@ -63,7 +64,7 @@ def render(r: dict) -> str:
     k = r["by_kind"]
     out = [f"process: #{r['number']} changed {r['changed_lines']} lines "
            f"(code {k['code']}, test {k['test']}, config {k['config']}, other {k['ignored']}); "
-           f"{r['review_notes']} review notes, {r['review_words']} words, "
-           f"{r['pushes_after_first_note']} pushes after the first note"]
+           f"{r['notes']} notes (comments and review summaries, the author's included), {r['note_words']} words, "
+           f"{r['commits_after_first_note']} commits after the first note"]
     out += [f"  ! {f}" for f in r["flags"]] or ["  nothing flagged"]
     return "\n".join(out)

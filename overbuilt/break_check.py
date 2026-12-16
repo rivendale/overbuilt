@@ -7,6 +7,7 @@ worktree: the working tree is never touched.
 """
 from __future__ import annotations
 
+import os
 import random
 import re
 import shutil
@@ -20,7 +21,7 @@ from .common import Fail, added_lines, git, kind
 FLIPS = [
     (re.compile(r"=="), "!="), (re.compile(r"!="), "=="),
     (re.compile(r"(?<= )<=(?= )"), "<"), (re.compile(r"(?<= )>=(?= )"), ">"),
-    # Only with a space on both sides: a bare < or > is as often a redirect, a tag or a generic.
+    # Only with a space on both sides: a bare < or > is as often a tag or a generic.
     (re.compile(r"(?<= )<(?= )"), "<="), (re.compile(r"(?<= )>(?= )"), ">="),
     (re.compile(r"\bTrue\b"), "False"), (re.compile(r"\bFalse\b"), "True"),
     (re.compile(r"\btrue\b"), "false"), (re.compile(r"\bfalse\b"), "true"),
@@ -29,23 +30,45 @@ FLIPS = [
     (re.compile(r"(?<=[\w)\]] )\+(?= [\w(])"), "-"), (re.compile(r"(?<=[\w)\]] )-(?= [\w(])"), "+"),
 ]
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--|;|\"\"\"|''')")
+# In these files < and > are redirects far more often than comparisons.
+SHELL = (".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd")
+ANGLE = {"<", ">", "<=", ">="}
 
 
-def flip(text: str) -> str | None:
+def flip(text: str, path: str = "") -> str | None:
     if COMMENT.match(text):
         return None
+    shell = path.endswith(SHELL) or "." not in Path(path).name and path != ""
     for rx, rep in FLIPS:
+        if shell and rep in ANGLE:
+            continue
         if rx.search(text):
             return rx.sub(rep, text, count=1)
     return None
 
 
-def _passes(cmd: list[str], cwd: Path, timeout: int) -> bool | None:
-    """True if the command exits 0, False if not, None if it ran out of time."""
+def _run(cmd: list[str], cwd: Path, timeout: int) -> tuple[str, str]:
+    """('pass' | 'fail' | 'timeout', the last line the command printed)."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout).returncode == 0
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
+        return "timeout", ""
+    except OSError as e:
+        raise Fail(f"could not run the test command ({cmd[0]}): {e}") from None
+    said = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace").strip().splitlines()
+    return ("pass" if r.returncode == 0 else "fail"), (said[-1].strip()[:160] if said else "")
+
+
+def _inside(tree: Path, path: str) -> Path | None:
+    """The file to edit, only if it is a regular file that really lies inside the worktree."""
+    f = tree / path
+    try:
+        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(tree.resolve()):
+            return None
+    except OSError:
         return None
+    return f
 
 
 def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: int | None = None,
@@ -54,46 +77,57 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         raise Fail("give the test command after --, for example: overbuilt break -- pytest -q")
     added = added_lines(base, cwd)
     candidates = [(p, n, t, m) for p, rows in sorted(added.items()) if kind(p, cfg) == "code"
-                  for n, t in rows if (m := flip(t))]
+                  for n, t in rows if (m := flip(t, p))]
     random.Random(seed).shuffle(candidates)
     picked = candidates[: samples or int(cfg["break_samples"])]
     timeout = int(cfg["break_timeout"])
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     tree = tmp / "tree"
-    git(["worktree", "add", "--detach", str(tree), "HEAD"], cwd)
+    results = []
     try:
-        base_ok = _passes(cmd, tree, timeout)
-        if base_ok is not True:
+        git(["worktree", "add", "--detach", str(tree), "HEAD"], cwd)
+        state, said = _run(cmd, tree, timeout)
+        if state != "pass":
             raise Fail("the test command does not pass on the unchanged commit "
-                       f"({'timed out' if base_ok is None else 'non-zero exit'}); nothing was measured")
-        results = []
+                       f"({'timed out' if state == 'timeout' else 'it said: ' + said}); nothing was measured")
         for path, n, text, mutant in picked:
-            f = tree / path
-            original = f.read_text()
-            rows = original.split("\n")
-            if n - 1 >= len(rows) or rows[n - 1] != text:
-                continue  # the committed file differs from the diff; skip, do not guess
-            rows[n - 1] = mutant
-            f.write_text("\n".join(rows))
-            ok = _passes(cmd, tree, timeout)
-            f.write_text(original)
+            f = _inside(tree, path)
+            if f is None:
+                continue
+            original = f.read_bytes()
+            rows = original.split(b"\n")
+            if n - 1 >= len(rows) or rows[n - 1].rstrip(b"\r") != text.encode("utf-8", "replace"):
+                continue  # not the line the diff showed (or not UTF-8): skip, do not guess
+            cr = b"\r" if rows[n - 1].endswith(b"\r") else b""
+            rows[n - 1] = mutant.encode("utf-8") + cr
+            try:
+                f.write_bytes(b"\n".join(rows))
+                state, said = _run(cmd, tree, timeout)
+            finally:
+                f.write_bytes(original)
+            outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout"}[state]
             results.append({"file": path, "line": n, "was": text.strip(), "now": mutant.strip(),
-                            "outcome": "survived" if ok is True else "timeout" if ok is None else "caught"})
+                            "outcome": outcome, "tests_said": said if state == "fail" else ""})
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
+        gone = subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
-    return {"candidates": len(candidates), "results": results,
-            "survived": sum(r["outcome"] == "survived" for r in results)}
+        if gone.returncode != 0:
+            subprocess.run(["git", "worktree", "prune"], cwd=cwd, capture_output=True)
+    count = lambda o: sum(r["outcome"] == o for r in results)
+    return {"candidates": len(candidates), "results": results, "noticed": count("noticed"),
+            "unnoticed": count("unnoticed"), "timeout": count("timeout")}
 
 
 def render(r: dict) -> str:
     n = len(r["results"])
     if not n:
         return f"break: no changed code line could be flipped ({r['candidates']} candidates)"
-    out = [f"break: {n} of {r['candidates']} changeable lines broken on purpose; "
-           f"{n - r['survived']} caught, {r['survived']} went unnoticed"]
+    out = [f"break: broke {n} of {r['candidates']} changeable lines on purpose, one at a time; the tests "
+           f"failed for {r['noticed']}, stayed green for {r['unnoticed']}, timed out for {r['timeout']}"]
     for x in r["results"]:
-        mark = "!" if x["outcome"] == "survived" else " "
-        out.append(f"  {mark} {x['outcome']:8} {x['file']}:{x['line']}  {x['was']}  ->  {x['now']}")
+        mark = " " if x["outcome"] == "noticed" else "!"
+        out.append(f"  {mark} {x['outcome']:9} {x['file']}:{x['line']}  {x['was']}  ->  {x['now']}")
+        if x["tests_said"]:
+            out.append(f"              tests said: {x['tests_said']}")
     return "\n".join(out)

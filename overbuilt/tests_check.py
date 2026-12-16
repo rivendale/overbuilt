@@ -51,12 +51,10 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
     old: list[tuple[str, str]] = []
     fresh = {(p, nm) for p, _, nm in new_tests}
     for path in {p for p, _, _ in new_tests}:
-        f = Path(cwd) / path
-        if f.exists():
-            for t in f.read_text(errors="replace").splitlines():
-                nm = _name(t)
-                if nm and (path, nm) not in fresh:
-                    old.append((path, nm))
+        for t in git(["show", f"HEAD:{path}"], cwd).splitlines():
+            nm = _name(t)
+            if nm and (path, nm) not in fresh:
+                old.append((path, nm))
 
     flags: list[str] = []
     budget = float(cfg["test_ratio_budget"])
