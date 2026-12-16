@@ -79,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     except UnicodeError as e:
         print(f"overbuilt: could not read text as UTF-8: {safe_text(str(e))}", file=sys.stderr)
         return 2
+    except Exception as e:
+        print(f"overbuilt: unexpected error: {safe_text(str(e))}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

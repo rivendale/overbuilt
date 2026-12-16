@@ -112,6 +112,17 @@ class Tests(unittest.TestCase):
             (d / ".overbuilt.toml").write_text(bad + "\n")
             with self.assertRaises(Fail, msg=bad):
                 load_config(d)
+        (d / "ok.html").write_text("<p>Plain.</p>\n")
+        (d / ".overbuilt.toml").write_text("test_ratio_budget = 1" + "0" * 309 + "\n")
+        with self.assertRaises(Fail):
+            load_config(d)
+        over = subprocess.run([sys.executable, "-m", "overbuilt", "words", "ok.html"], cwd=d,
+                              env={**__import__("os").environ, "PYTHONPATH": str(ROOT)},
+                              capture_output=True, text=True)
+        self.assertEqual(over.returncode, 2)
+        self.assertEqual(len(over.stderr.splitlines()), 1, over.stderr)
+        self.assertIn("test_ratio_budget", over.stderr)
+        self.assertNotIn("Traceback", over.stderr)
         (d / ".overbuilt.toml").write_text("test_ratio_budget = 0.5\n")
         self.assertEqual(load_config(d)["test_ratio_budget"], 0.5)
         outside_cfg = Path(tempfile.mkdtemp(prefix="overbuilt-cfg-")) / "ext.toml"
@@ -291,11 +302,22 @@ class Tests(unittest.TestCase):
         self.assertNotIn("::stop-commands::" + "0" * 32, guarded.stdout)
 
     def test_rendered_output_escapes_newlines_in_filenames_so_cli_cannot_emit_workflow_commands(self):
+        import io
         import os
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        from overbuilt import cli as cli_mod
+        from overbuilt.common import safe_text
+
+        self.assertEqual(safe_text("bad\udc80byte"), "bad\\udc80byte")
+        safe_text("bad\udc80byte").encode("utf-8")
+
         bad_name = "tests/test_ok\n::error::injected\r##[error]x\x9b.py"
-        d = repo({"app.py": "x = 1\n"}, {"app.py": "x = 1\n" + "y = 2\n" * 5,
-                                         bad_name: "def test_injected():\n    assert True\n"})
+        padded = ("def test_injected():\n    a = Mock(); b = Mock(); c = Mock(); d = Mock()\n"
+                  "    assert a is not None\n")
+        d = repo({"app.py": "x = 1\n"}, {"app.py": "x = 1\n" + "y = 2\n" * 5, bad_name: padded})
         r = tests_check.run("main", DEFAULTS, d)
+        self.assertTrue(r["flags"], "fixture must emit a flag naming the hostile file")
         rendered = tests_check.render(r)
         self.assertIn("\\n::error::injected\\r##\\[error]x\\x9b.py", rendered)
         self.assertNotIn("##[", rendered)
@@ -321,6 +343,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(arg_err.returncode, 2)
         self.assertEqual(len(arg_err.stderr.splitlines()), 1, arg_err.stderr)
         self.assertFalse(any(ln.lstrip().startswith("::") for ln in arg_err.stderr.splitlines()), arg_err.stderr)
+        buf = io.StringIO()
+        with patch.object(cli_mod.tests_check, "run", side_effect=RuntimeError("boom\n::error::x")), \
+             patch.object(cli_mod, "repo_root", return_value=d), \
+             redirect_stderr(buf):
+            rc = cli_mod.main(["tests"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(buf.getvalue().splitlines()), 1, buf.getvalue())
+        self.assertNotIn("Traceback", buf.getvalue())
+        self.assertFalse(any(ln.lstrip().startswith("::") for ln in buf.getvalue().splitlines()), buf.getvalue())
 
 
 if __name__ == "__main__":

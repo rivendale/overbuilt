@@ -38,7 +38,7 @@ class Fail(Exception):
     """A problem to show the user without a traceback."""
 
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 
 def safe_text(text: str) -> str:
@@ -94,9 +94,15 @@ def load_config(root: str | Path = ".") -> dict:
             elif isinstance(want, list):
                 ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
             elif isinstance(want, int):
-                ok = type(value) is int and value > 0
+                try:
+                    ok = type(value) is int and value > 0 and math.isfinite(float(value))
+                except OverflowError:
+                    ok = False
             else:
-                ok = type(value) in (int, float) and math.isfinite(value) and value > 0
+                try:
+                    ok = type(value) in (int, float) and math.isfinite(float(value)) and value > 0
+                except OverflowError:
+                    ok = False
             if not ok:
                 raise Fail(f".overbuilt.toml: '{key}' must be {_shape(key)}")
             cfg[key] = value
