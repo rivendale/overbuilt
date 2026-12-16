@@ -286,7 +286,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(res.stderr, "")
         self.assertIn("::stop-commands::", res.stdout)
         self.assertIn("draft or note text", summary.read_text())
-        body = [ln for ln in summary.read_text().splitlines() if ln and not ln.startswith("### ")]
+        body = [ln for ln in summary.read_text().splitlines() if ln and ln != "### overbuilt report"]
         self.assertTrue(body and all(ln.startswith("    ") for ln in body),
                         "every report line in the job summary is indented, so report text cannot leave the code block")
         env["WORDS_TARGETS"] = "https://example.com/\n"
