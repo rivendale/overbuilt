@@ -40,11 +40,11 @@ def measure(pr: dict, cfg: dict | None = None) -> dict:
     stamps += [r.get("submittedAt") for r in pr.get("reviews") or [] if (r.get("body") or "").strip()]
     first_note = min((t for t in stamps if t), default="")
     rounds = sum(1 for c in commits if first_note and (c.get("committedDate") or "") > first_note)
-    per_line = words / changed if changed else float(words)
+    per_line = words / changed if changed else None
     limit = float(cfg["review_words_per_changed_line"])
 
     flags = []
-    if changed and per_line > limit:
+    if per_line is not None and per_line > limit:
         flags.append(f"{words} words of notes for {changed} changed lines "
                      f"({per_line:.0f} per line, budget {limit:g})")
     if changed and not kinds["code"] and not kinds["config"] and len(notes) > 1:

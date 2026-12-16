@@ -6,6 +6,7 @@ kinds, not every case: use --judge to add a model's read when one is at hand.
 from __future__ import annotations
 
 import html
+import http.client
 import re
 import shlex
 import subprocess
@@ -74,7 +75,7 @@ def read(target: str) -> str:
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 body, charset = r.read(), r.headers.get_content_charset() or "utf-8"
-        except OSError as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             raise Fail(f"could not fetch {target}: {e}") from None
         try:
             return body.decode(charset, "replace")
@@ -83,7 +84,10 @@ def read(target: str) -> str:
     p = Path(target)
     if not p.is_file():
         raise Fail(f"no such file: {target}")
-    return p.read_text(errors="replace")
+    try:
+        return p.read_text(errors="replace")
+    except OSError as e:
+        raise Fail(f"could not read {target}: {e}") from None
 
 
 def check(source: str) -> dict:
@@ -104,8 +108,13 @@ def check(source: str) -> dict:
 def judge(text: str, command: str) -> str:
     """Pipe the page text and the visitor prompt to any command that reads stdin."""
     try:
-        r = subprocess.run(shlex.split(command), input=JUDGE_PROMPT + text[:20000], capture_output=True,
-                           text=True, timeout=300)
+        argv = shlex.split(command)
+    except ValueError as e:
+        raise Fail(f"the judge command could not be read: {e}") from None
+    if not argv:
+        raise Fail("the judge command is empty")
+    try:
+        r = subprocess.run(argv, input=JUDGE_PROMPT + text[:20000], capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(f"the judge command failed: {e}") from None
     if r.returncode != 0:

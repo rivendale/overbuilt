@@ -37,7 +37,7 @@ tests: 556 test lines, 123 code lines, 108 config lines added; ratio 4.52 (budge
 overbuilt break --base main -- pytest -q
 ```
 ```
-break: broke 2 of 31 changeable lines on purpose, one at a time; the tests failed for 1, stayed green for 1, timed out for 0
+break: broke 2 of 31 changeable lines on purpose, one at a time; the tests failed for 1, stayed green for 1, timed out for 0, ended unclear for 0
     noticed   shop.py:12  return total >= 100  ->  return total > 100
               tests said: FAILED tests/test_shop.py::test_boundary - assert False
   ! unnoticed shop.py:31  if retries < limit:  ->  if retries <= limit:
@@ -47,7 +47,9 @@ break: broke 2 of 31 changeable lines on purpose, one at a time; the tests faile
 your test command for each, and restores the line. It works on the committed `HEAD` in a temporary git
 worktree and leaves your files alone. "unnoticed" means the tests stayed green with that line broken.
 "noticed" means the test command failed; the line under it shows what the tests said, so you can tell a
-real catch from a build error.
+real catch from a build error. A run killed by a signal, or one the shell could not start, is "unclear".
+If your test runner uses one exit code for failed tests (pytest uses 1), set `break_fail_codes = [1]` and
+every other exit is "unclear" too.
 
 ```sh
 overbuilt process 482
@@ -104,6 +106,7 @@ Optional `.overbuilt.toml` at the repository root (for `words` and `process`, in
 test_ratio_budget = 1.0              # test lines per code line before `tests` flags a change
 break_samples = 5                    # lines `break` flips per run
 break_timeout = 300                  # seconds allowed per test run
+break_fail_codes = [1]               # exit codes that mean "a test failed"; unset, any failure counts
 review_words_per_changed_line = 10   # before `process` flags a pull request
 test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
 ```

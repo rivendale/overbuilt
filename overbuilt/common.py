@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import math
 import re
 import subprocess
 import tomllib
@@ -24,6 +25,7 @@ DEFAULTS = {
     "test_ratio_budget": 1.0,
     "break_samples": 5,
     "break_timeout": 300,
+    "break_fail_codes": [],
     "review_words_per_changed_line": 10,
 }
 
@@ -62,13 +64,28 @@ def load_config(root: str | Path = ".") -> dict:
         for key, value in user.items():
             if key not in DEFAULTS:
                 raise Fail(f".overbuilt.toml: unknown key '{key}'")
-            want = type(DEFAULTS[key])
-            ok = isinstance(value, (int, float)) and not isinstance(value, bool) if want in (int, float) \
-                else isinstance(value, list) and all(isinstance(v, str) for v in value)
+            want = DEFAULTS[key]
+            if key == "break_fail_codes":
+                ok = isinstance(value, list) and all(type(v) is int and 0 < v < 126 for v in value)
+            elif isinstance(want, list):
+                ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            elif isinstance(want, int):
+                ok = type(value) is int and value > 0
+            else:
+                ok = type(value) in (int, float) and math.isfinite(value) and value > 0
             if not ok:
-                raise Fail(f".overbuilt.toml: '{key}' has the wrong type")
+                raise Fail(f".overbuilt.toml: '{key}' must be {_shape(key)}")
             cfg[key] = value
     return cfg
+
+
+def _shape(key: str) -> str:
+    want = DEFAULTS[key]
+    if key == "break_fail_codes":
+        return "a list of exit codes from 1 to 125"
+    if isinstance(want, list):
+        return "a list of strings"
+    return "a whole number above zero" if isinstance(want, int) else "a number above zero"
 
 
 def _match(path: str, globs: list[str]) -> bool:
@@ -94,7 +111,7 @@ def merge_base(base: str, cwd: str | Path = ".") -> str:
 
 def changed_files(base: str, cwd: str | Path = ".") -> list[tuple[str | None, str]]:
     """(old path or None, new path) for each file this change adds, edits or renames."""
-    raw = git_bytes(["diff", "--name-status", "-z", "-M", merge_base(base, cwd), "HEAD"], cwd)
+    raw = git_bytes(["diff", "--name-status", "-z", "-M", merge_base(base, cwd), "HEAD"], repo_root(cwd))
     parts = raw.decode("utf-8", "surrogateescape").split("\0")
     out, i = [], 0
     while i < len(parts) and parts[i]:
@@ -120,10 +137,12 @@ def added_lines(base: str, cwd: str | Path = ".") -> dict[str, list[tuple[int, s
     like a patch header is still content.
     """
     mb = merge_base(base, cwd)
+    root = repo_root(cwd)  # git prints paths from the root, so the per-file diff must run there too
     files: dict[str, list[tuple[int, str]]] = {}
     for old, new in changed_files(base, cwd):
         paths = [p for p in (old, new) if p]
-        raw = git_bytes(["diff", "--unified=0", "--no-color", "-M", mb, "HEAD", "--", *paths], cwd)
+        raw = git_bytes(["--literal-pathspecs", "diff", "--unified=0", "--no-color", "-M", mb, "HEAD",
+                         "--", *paths], root)
         rows: list[tuple[int, str]] = []
         lines = raw.split(b"\n")
         i = 0

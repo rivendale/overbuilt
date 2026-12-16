@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "break":
             cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
             r = break_check.run(a.base, cmd, cfg, samples=a.samples, seed=a.seed)
-            text, flagged = break_check.render(r), (r["unnoticed"] + r["timeout"]) > 0
+            text = break_check.render(r)
+            flagged = (r["unnoticed"] + r["timeout"] + r["unclear"]) > 0 or not r["results"]
         elif a.cmd == "process":
             r = process_check.run(a.pr, a.repo, cfg)
             text, flagged = process_check.render(r), bool(r["flags"])

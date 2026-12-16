@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .common import added_lines, git, kind
+from .common import Fail, added_lines, git, kind, merge_base, repo_root
 
 # A line that starts a test case, in the common languages. Group 1 is its name.
 TEST_START = [
@@ -46,15 +46,16 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
         if k == "test":
             new_tests += [(path, n, nm) for n, t in real if (nm := _name(t))]
 
-    # Tests that were already there, in the files this change touches: a new test
+    # Tests that were there before this change, in the files it touches: a new test
     # that says the same thing as an old one in the same file is the usual padding.
     old: list[tuple[str, str]] = []
-    fresh = {(p, nm) for p, _, nm in new_tests}
+    mb = merge_base(base, cwd)
     for path in {p for p, _, _ in new_tests}:
-        for t in git(["show", f"HEAD:{path}"], cwd).splitlines():
-            nm = _name(t)
-            if nm and (path, nm) not in fresh:
-                old.append((path, nm))
+        try:
+            before = git(["show", f"{mb}:{path}"], repo_root(cwd))
+        except Fail:
+            continue  # the file is new in this change
+        old += [(path, nm) for t in before.splitlines() if (nm := _name(t))]
 
     flags: list[str] = []
     budget = float(cfg["test_ratio_budget"])

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from overbuilt import break_check, process_check, tests_check, words_check  # noqa: E402
-from overbuilt.common import DEFAULTS, Fail  # noqa: E402
+from overbuilt.common import DEFAULTS, Fail, load_config  # noqa: E402
 
 
 MADE: list[Path] = []
@@ -60,6 +60,8 @@ class Tests(unittest.TestCase):
         r = tests_check.run("main", DEFAULTS, heavy)
         self.assertGreater(r["ratio"], 1.0)
         self.assertTrue(any("budget" in f for f in r["flags"]), r["flags"])
+        self.assertEqual(tests_check.run("main", DEFAULTS, heavy / "tests")["lines"], r["lines"],
+                         "the answer must not depend on which directory you stand in")
         light = repo({"shop.py": "x = 1\n"}, {"shop.py": SHOP + SHOP.replace("free", "paid") * 3,
                                                "tests/test_shop.py": "def test_boundary():\n    assert True\n"})
         self.assertEqual(tests_check.run("main", DEFAULTS, light)["flags"], [])
@@ -91,6 +93,20 @@ class Tests(unittest.TestCase):
         self.assertEqual((r["noticed"], r["unnoticed"], r["timeout"]), (0, 0, 1), r)
         with self.assertRaises(Fail):
             break_check.run("main", ["no-such-test-runner-xyz"], DEFAULTS, d)
+        # A crash is not a failed test: exit 3 when only exit 1 means "a test failed".
+        crash = [sys.executable, "-c", "import sys; sys.exit(0 if '>= 100' in open('shop.py').read() else 3)"]
+        r = break_check.run("main", crash, dict(DEFAULTS, break_fail_codes=[1], break_samples=1), d)
+        self.assertEqual((r["noticed"], r["unclear"]), (0, 1), r)
+
+    def test_settings_that_would_switch_a_check_off_are_refused(self):
+        d = Path(tempfile.mkdtemp(prefix="overbuilt-test-"))
+        MADE.append(d)
+        for bad in ("break_samples = 0", "test_ratio_budget = nan", "break_timeout = 1.5", "no_such_key = 1"):
+            (d / ".overbuilt.toml").write_text(bad + "\n")
+            with self.assertRaises(Fail, msg=bad):
+                load_config(d)
+        (d / ".overbuilt.toml").write_text("test_ratio_budget = 0.5\n")
+        self.assertEqual(load_config(d)["test_ratio_budget"], 0.5)
 
     def test_a_diff_line_that_looks_like_a_file_header_cannot_redirect_the_break_check(self):
         outside = Path(tempfile.mkdtemp(prefix="overbuilt-test-")) / "outside.py"
@@ -143,7 +159,10 @@ class Tests(unittest.TestCase):
         strict = run("words", "--strict", "--json", f.name)
         self.assertEqual(strict.returncode, 1)
         self.assertEqual(len(json.loads(strict.stdout)[f.name]["flagged"]), 2)
-        self.assertEqual(run("words", "/no/such/file.html").returncode, 2)
+        for bad in (["words", "/no/such/file.html"], ["words", "http://bad host/"], ["words", f.name, "--judge", "'"],
+                    ["words", f.name, "--judge", " "]):
+            r = run(*bad)
+            self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False), bad)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .common import Fail, added_lines, git, kind
+from .common import Fail, added_lines, git, kind, repo_root
 
 # (pattern, replacement). The first that matches a line is used.
 FLIPS = [
@@ -47,8 +47,13 @@ def flip(text: str, path: str = "") -> str | None:
     return None
 
 
-def _run(cmd: list[str], cwd: Path, timeout: int) -> tuple[str, str]:
-    """('pass' | 'fail' | 'timeout', the last line the command printed)."""
+def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) -> tuple[str, str]:
+    """('pass' | 'fail' | 'unclear' | 'timeout', the last line the command printed).
+
+    'unclear' is an exit that does not mean "a test failed": killed by a signal,
+    the shell's 126 and up (not found, not runnable), or, when break_fail_codes
+    is set, any code not in it.
+    """
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env)
@@ -57,7 +62,11 @@ def _run(cmd: list[str], cwd: Path, timeout: int) -> tuple[str, str]:
     except OSError as e:
         raise Fail(f"could not run the test command ({cmd[0]}): {e}") from None
     said = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace").strip().splitlines()
-    return ("pass" if r.returncode == 0 else "fail"), (said[-1].strip()[:160] if said else "")
+    code = r.returncode
+    state = "pass" if code == 0 else "unclear" if code < 0 or code >= 126 or (fail_codes and code not in fail_codes) \
+        else "fail"
+    last = said[-1].strip()[:160] if said else ""
+    return state, (f"exit {code}: {last}" if state == "unclear" else last)
 
 
 def _inside(tree: Path, path: str) -> Path | None:
@@ -81,13 +90,17 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     random.Random(seed).shuffle(candidates)
     picked = candidates[: samples or int(cfg["break_samples"])]
     timeout = int(cfg["break_timeout"])
+    codes = list(cfg.get("break_fail_codes") or [])
+    root = repo_root(cwd)
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     tree = tmp / "tree"
     results = []
     try:
         git(["worktree", "add", "--detach", str(tree), "HEAD"], cwd)
-        state, said = _run(cmd, tree, timeout)
+        # Run from the same place inside the copy as the user stood in the repository.
+        here = tree / Path(cwd).resolve().relative_to(root.resolve())
+        state, said = _run(cmd, here, timeout, codes)
         if state != "pass":
             raise Fail("the test command does not pass on the unchanged commit "
                        f"({'timed out' if state == 'timeout' else 'it said: ' + said}); nothing was measured")
@@ -103,20 +116,22 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             rows[n - 1] = mutant.encode("utf-8") + cr
             try:
                 f.write_bytes(b"\n".join(rows))
-                state, said = _run(cmd, tree, timeout)
+                state, said = _run(cmd, here, timeout, codes)
             finally:
+                if f.is_symlink():  # the test run swapped the file for a link: never write through it
+                    f.unlink()
                 f.write_bytes(original)
-            outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout"}[state]
+            outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout", "unclear": "unclear"}[state]
             results.append({"file": path, "line": n, "was": text.strip(), "now": mutant.strip(),
-                            "outcome": outcome, "tests_said": said if state == "fail" else ""})
+                            "outcome": outcome, "tests_said": said if state in ("fail", "unclear") else ""})
     finally:
-        gone = subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
+        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
-        if gone.returncode != 0:
-            subprocess.run(["git", "worktree", "prune"], cwd=cwd, capture_output=True)
     count = lambda o: sum(r["outcome"] == o for r in results)
+    left = str(tree) in git(["worktree", "list", "--porcelain"], cwd)
     return {"candidates": len(candidates), "results": results, "noticed": count("noticed"),
-            "unnoticed": count("unnoticed"), "timeout": count("timeout")}
+            "unnoticed": count("unnoticed"), "timeout": count("timeout"), "unclear": count("unclear"),
+            "left_behind": str(tree) if left else ""}
 
 
 def render(r: dict) -> str:
@@ -124,10 +139,13 @@ def render(r: dict) -> str:
     if not n:
         return f"break: no changed code line could be flipped ({r['candidates']} candidates)"
     out = [f"break: broke {n} of {r['candidates']} changeable lines on purpose, one at a time; the tests "
-           f"failed for {r['noticed']}, stayed green for {r['unnoticed']}, timed out for {r['timeout']}"]
+           f"failed for {r['noticed']}, stayed green for {r['unnoticed']}, timed out for {r['timeout']}, "
+           f"ended unclear for {r['unclear']}"]
     for x in r["results"]:
-        mark = " " if x["outcome"] == "noticed" else "!"
+        mark = " " if x["outcome"] == "noticed" else "?" if x["outcome"] == "unclear" else "!"
         out.append(f"  {mark} {x['outcome']:9} {x['file']}:{x['line']}  {x['was']}  ->  {x['now']}")
         if x["tests_said"]:
             out.append(f"              tests said: {x['tests_said']}")
+    if r["left_behind"]:
+        out.append(f"  a temporary worktree could not be removed: git worktree remove --force {r['left_behind']}")
     return "\n".join(out)
