@@ -683,12 +683,15 @@ class Tests(unittest.TestCase):
         self.assertTrue(deep["needs_browser"])
 
     def test_default_globs_classify_checksums_e2e_and_fixtures(self):
-        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-guide.md"):
+        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.js"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "ignored", p)
         for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-api.py",
-                  "fixtures/seed.json", "apps/api/fixtures/user.json", "scripts/smoke.test.sh"):
+                  "tests/fixtures/seed.json", "apps/api/tests/fixtures/user.json"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "test", p)
-        self.assertEqual(common.kind("src/e2e-service/main.py", common.DEFAULTS), "code")
+        for p in ("e2e-service/main.py", "src/fixtures/routes.ts"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "code", p)
+        # Existing user slash-free globs keep matching across directories (never narrowed)
+        self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
 
 
 if __name__ == "__main__":

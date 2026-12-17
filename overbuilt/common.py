@@ -12,8 +12,7 @@ from pathlib import Path
 DEFAULTS = {
     "test_globs": [
         "test/*", "tests/*", "*/test/*", "*/tests/*", "*/__tests__/*", "e2e/*", "*/e2e/*",
-        "e2e-*.sh", "e2e-*.mjs", "e2e-*.cjs", "e2e-*.js", "e2e-*.ts", "e2e-*.py",
-        "fixtures/*", "*/fixtures/*",
+        "tests/fixtures/*", "*/tests/fixtures/*", "test/fixtures/*", "*/test/fixtures/*",
         "test_*.py", "*/test_*.py", "*_test.*", "*.test.*", "*.spec.*", "*_spec.*",
     ],
     "ignore_globs": [
@@ -151,9 +150,11 @@ def _shape(key: str) -> str:
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"
 
 
+_E2E_BASENAME_GLOBS = ("e2e-*.sh", "e2e-*.mjs", "e2e-*.cjs", "e2e-*.js", "e2e-*.ts", "e2e-*.py")
+
+
 def _match(path: str, globs: list[str]) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return any(fnmatch.fnmatch(path if "/" in g else name, g) for g in globs)
+    return any(fnmatch.fnmatch(path, g) for g in globs)
 
 
 def kind(path: str, cfg: dict) -> str:
@@ -162,6 +163,8 @@ def kind(path: str, cfg: dict) -> str:
         return "test"
     if _match(path, cfg["ignore_globs"]):
         return "ignored"
+    if cfg["test_globs"] == DEFAULTS["test_globs"] and _match(path.rsplit("/", 1)[-1], _E2E_BASENAME_GLOBS):
+        return "test"
     if _match(path, cfg["config_globs"]):
         return "config"
     return "code"
