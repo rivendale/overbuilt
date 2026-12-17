@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from .break_check import Copy, _put, _run
-from .common import Fail, changed_files, git, git_bytes, kind, merge_base, repo_root, safe_text
+from .common import Fail, changed_files, clean_env, git, git_bytes, kind, merge_base, repo_root, safe_text
 
 PLACE = "{tests}"
 
@@ -51,7 +51,8 @@ def _remove(trees: list[Path], tmp: Path, cwd: str | Path) -> str:
     """Remove the temporary worktrees; the ones git still lists afterwards, or ''."""
     for tree in trees:
         try:
-            subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
+            subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
+                           env=clean_env())
         except OSError:
             pass
     shutil.rmtree(tmp, ignore_errors=True)
@@ -118,13 +119,13 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
     git(["worktree", "add", "--detach", str(new_tree), "HEAD"], cwd)
     git(["worktree", "add", "--detach", str(old_tree), mb], cwd)
     new, copy = Copy(new_tree), Copy(old_tree)
-    # The changed tests were written for the folders of the change. Where the old code had a
-    # link instead, a path through it can end up anywhere, so nothing is run on such a pair.
-    now = _links("HEAD", root)
-    for name, meta in sorted(_links(mb, root).items()):
-        if now.get(name) != meta:
-            path = name.decode("utf-8", "surrogateescape")
-            return dict(_skip(f"the old code has a link the change replaced or removed ({path}); not run"))
+    # The changed tests were written for the folders and links of the change. If the old code
+    # tracks different links, a path through one can end up anywhere, so nothing is run.
+    was, now = _links(mb, root), _links("HEAD", root)
+    if was != now:
+        name = min(k for k in was.keys() | now.keys() if was.get(k) != now.get(k))
+        path = name.decode("utf-8", "surrogateescape")
+        return _skip(f"the change and the old code do not track the same links ({path}); not run")
     not_copied: list[str] = []
     for c, commit, name in ((new, "HEAD", "the change"), (copy, mb, "the old code")):
         if out := _link_out(c, commit, root):

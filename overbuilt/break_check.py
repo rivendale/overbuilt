@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .common import Fail, added_lines, git, kind, repo_root, safe_text
+from .common import Fail, added_lines, clean_env, git, kind, repo_root, safe_text
 
 # (pattern, replacement). The first that matches a line is used.
 FLIPS = [
@@ -54,7 +54,7 @@ def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) ->
     most test runners use for "a test failed"). Any other non-zero exit is 'unclear':
     a crash, a signal, a runner error. An empty list accepts every code from 1 to 125.
     """
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = clean_env(PYTHONDONTWRITEBYTECODE="1")
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
@@ -175,7 +175,8 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
                         r["outcome"] = "unclear"
                         r["tests_said"] = "the unchanged code no longer passed afterwards: " + said
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True)
+        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
+                       env=clean_env())
         shutil.rmtree(tmp, ignore_errors=True)
     count = lambda o: sum(r["outcome"] == o for r in results)
     left = str(tree) in git(["worktree", "list", "--porcelain"], cwd)

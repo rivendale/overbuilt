@@ -183,8 +183,8 @@ gives the reasoning and sources behind each rule.
   `test_globs` stay as they were in the old code. A renamed test file leaves its old copy in place. A test
   file that is a link, or whose place in the old code is a folder or under a link, is listed and not copied.
   Links the repository tracks are real in both checkouts, as in any checkout, and your test command can
-  follow them; if either commit tracks a link that leads out of the repository, or the old code has a link
-  that the change replaced or removed, `old` skips and says so.
+  follow them. `old` skips and says so if the change added, removed or re-pointed any tracked link, or if a
+  tracked link leads out of the repository.
 - `process` sees only the comments and review summaries on the pull request, and counts the author's too.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model

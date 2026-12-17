@@ -139,32 +139,30 @@ class Tests(unittest.TestCase):
         commit(d, "delete")
         self.assertEqual(old_check.run("main", one, DEFAULTS, d)["outcome"], "unnoticed")
 
-    def test_old_check_hands_only_the_changed_test_files_to_the_command_and_never_copies_a_link(self):
+    def test_old_check_hands_only_the_changed_test_files_to_the_command_and_refuses_links_out(self):
         was = SHOP.replace("100", "50")
-        d = repo({"shop.py": was, "tests/test_other.py": "raise SystemExit(1)\n"},
-                 {"shop.py": SHOP, "tests/test_shop.py": GOOD_TEST})
-        os.symlink("/etc/hostname", d / "tests" / "test_link.py")
-        subprocess.run(["git", "add", "tests/test_link.py"], cwd=d, check=True)
-        commit(d, "link")
         # Runs each file it is given; given none, or the always-failing unchanged file, it cannot pass.
         each = [sys.executable, "-c", "import runpy, sys; sys.path.insert(0, '.'); ps = sys.argv[1:]; "
                 "sys.argv = sys.argv[:1]; assert ps == ['./tests/test_shop.py'], ps; "
                 "runpy.run_path(ps[0], run_name='__main__')"]
-        r = old_check.run("main", each + ["{tests}"], DEFAULTS, d)
-        self.assertEqual(r["outcome"], "skipped", r)
-        self.assertIn("old: skipped: the change tracks a link that leads out of the repository (tests/test_link.py)",
-                      old_check.render(r))
-        subprocess.run(["git", "rm", "-q", "tests/test_link.py"], cwd=d, check=True)
-        os.symlink("test_shop.py", d / "tests" / "test_link.py")
-        subprocess.run(["git", "add", "tests/test_link.py"], cwd=d, check=True)
-        commit(d, "a link that stays inside")
+        d = repo({"shop.py": was, "tests/test_other.py": "raise SystemExit(1)\n"},
+                 {"shop.py": SHOP, "tests/test_shop.py": GOOD_TEST})
         with self.assertRaises(Fail):
             old_check.run("main", each, DEFAULTS, d)
         r = old_check.run("main", each + ["{tests}"], DEFAULTS, d)
-        self.assertEqual((r["outcome"], r["test_files"], r["not_copied"]),
-                         ("noticed", ["tests/test_shop.py"], ["tests/test_link.py"]), r)
-        self.assertIn("  not copied (not a regular file, or its place in the old code is a folder or under a link): "
-                      "tests/test_link.py", old_check.render(r))
+        self.assertEqual((r["outcome"], r["test_files"], r["not_copied"]), ("noticed", ["tests/test_shop.py"], []), r)
+        # A tracked link that leads out of the repository, the same before and after: nothing is run.
+        d = repo({"shop.py": was}, {"shop.py": SHOP, "tests/test_shop.py": GOOD_TEST})
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=d, check=True)
+        os.symlink("/etc/hostname", d / "host")
+        subprocess.run(["git", "add", "host"], cwd=d, check=True)
+        commit(d, "link")
+        subprocess.run(["git", "checkout", "-q", "change"], cwd=d, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "-q", "main"],
+                       cwd=d, check=True, capture_output=True)
+        r = old_check.run("main", each + ["{tests}"], DEFAULTS, d)
+        self.assertEqual(old_check.render(r),
+                         "old: skipped: the change tracks a link that leads out of the repository (host); not run")
         # A test file whose name starts with a dash or an @ reaches the command as a file, not as an option.
         d = repo({"shop.py": was}, {"shop.py": SHOP, "--version.test.py": "pass\n", "@args.test.py": "pass\n"})
         seen = d.parent / (d.name + "-args")
@@ -208,8 +206,22 @@ class Tests(unittest.TestCase):
             for where in (d, d / "sub"):
                 r = old_check.run("main", mark, DEFAULTS, where)
                 self.assertEqual((r["outcome"], r["why"], old_check.flagged(r)),
-                                 ("skipped", "the old code has a link the change replaced or removed (output); not run", False))
+                                 ("skipped", "the change and the old code do not track the same links (output); not run", False))
             self.assertEqual(sorted(p.name for p in (kept or d / "real").iterdir()), [] if kept else ["keep.py"])
+
+    def test_old_check_in_a_commit_hook_leaves_the_commit_being_made_alone(self):
+        d = repo({"shop.py": SHOP.replace("100", "50")}, {"shop.py": SHOP, "tests/test_shop.py": GOOD_TEST})
+        hook = d / ".git" / "hooks" / "pre-commit"
+        hook.write_text(f"#!/bin/sh\nPYTHONPATH='{ROOT}' exec '{sys.executable}' -P -m overbuilt old --base main -- "
+                        f"'{sys.executable}' -c \"import runpy, sys; sys.path.insert(0, '.'); "
+                        "runpy.run_path('tests/test_shop.py', run_name='__main__')\"\n")
+        hook.chmod(0o755)
+        (d / "shop.py").write_text(SHOP + "# edited\n")
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "edit"],
+                           cwd=d, capture_output=True, text=True)
+        self.assertIn("noticed   the tests fail on the old code", r.stdout + r.stderr)
+        shown = subprocess.run(["git", "show", "HEAD:shop.py"], cwd=d, capture_output=True, text=True).stdout
+        self.assertEqual(shown, SHOP + "# edited\n", "the commit must hold what was committed, not the old code")
 
     def test_old_check_gives_both_runs_the_same_files_as_a_checkout_writes_them(self):
         was = SHOP.replace("100", "50")

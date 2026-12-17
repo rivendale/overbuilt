@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import os
 import re
 import subprocess
 import tomllib
@@ -56,13 +57,29 @@ def safe_text(text: str) -> str:
     return _CTRL.sub(repl, text).replace("##[", "##\\[")
 
 
+# What git sets for a hook, such as the index a commit is being built in. Passed on, they
+# would make a worktree checkout here write into that index, or point a test run's own
+# git calls at the user's repository.
+GIT_LOCAL = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+             "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+             "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+             "GIT_COMMON_DIR")
+
+
+def clean_env(**extra: str) -> dict[str, str]:
+    """The environment without git's repository-local variables (git rev-parse --local-env-vars)."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCAL}
+    env.update(extra)
+    return env
+
+
 def git(args: list[str], cwd: str | Path = ".") -> str:
     return git_bytes(args, cwd).decode("utf-8", "replace")
 
 
 def git_bytes(args: list[str], cwd: str | Path = ".") -> bytes:
     try:
-        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=clean_env())
     except OSError as e:
         raise Fail(f"could not run git: {e}") from None
     if r.returncode != 0:
