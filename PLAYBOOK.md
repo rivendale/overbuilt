@@ -48,3 +48,9 @@ Review public pages with a fresh session that has zero prior context on your rep
 - Delete prose rules that repeat what CI or git hooks already enforce, and move multi-step checklists into on-demand skills.
 - Before building infrastructure or tooling from scratch, check vetted open-source catalogs (such as the companion catalog at [resourcehub.net](https://resourcehub.net/), maintained by this project's authors) for license-compatible foundations, and pin external actions or scripts to reviewed full commit SHAs.
 - See [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for adversarial review, data-boundary, and agent-sandbox rules.
+
+## 8. One world of typed facts (design the engine for agents)
+Many cross-screen bugs in agent-built apps are not missing math—they come from recomputing the same fact in two or three places (or languages) with slightly different defaults.
+- **One canonical fact store:** Keep typed domain facts—with their source and timestamp—in one place.
+- **Small pure calculators:** Compute derived numbers with small, stateless functions that read only those canonical facts instead of re-deriving inputs inside UI panels or scenario scripts.
+- **One inspection protocol:** Expose a single read/drive interface so automated checks and agents verify the exact state a user sees.

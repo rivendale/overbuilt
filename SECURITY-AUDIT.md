@@ -22,6 +22,8 @@ List only concrete findings. For each finding, name the exact location, what fai
 
 ## 2. Five defensive surfaces to audit
 
+In incidents observed by the UK NCSC, agentic offensive frameworks did not rely on novel weaknesses—they exploited **familiar, known weaknesses** exhaustively in minutes at low cost (UK NCSC, [*Familiar weaknesses, exploited faster: defending against agentic cyber attacks*](https://www.ncsc.gov.uk/blogs/familiar-weaknesses-exploited-faster-defending-against-agentic-cyber-attacks), Nov 2026). Closing routine exposure mechanically across every surface matters more than chasing exotic threats:
+
 1. **Untrusted code & prompt injection:** Inspect unfamiliar repositories, PRs from external forks, and downloaded model/prompt files in a **read-only** sandbox first. Never auto-install rules, scripts, or shell commands from screenshots, chat templates, or external web pages.
 2. **Data boundaries & zero-egress privacy:** If data may never reach a third party (regulated client records, secrets, private family data), the model, search index, and PII scrubber must run locally with telemetry off and verifiable zero external egress. Never pass secrets in CLI arguments or commit `.env`, keys, or credentials.
 3. **MCP servers & tool schemas (6-stage hygiene):** Broad, entity-shaped MCP tool responses leak PII into model context and logs.

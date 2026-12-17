@@ -115,14 +115,22 @@ flag something, or `--json` for machine-readable output. A command that could no
 
 ## In CI
 
-Use the bundled composite action (zero `pip install`, writes a report-only summary to `$GITHUB_STEP_SUMMARY`;
-`fetch-depth: 0` is required so the base ref is available—without it `overbuilt tests` exits 2):
+Use the composite action (published on GitHub Marketplace as **`ai-check-overbuilt`**, zero `pip install`,
+typically ~5–7 seconds on small-to-medium repositories, writes a report-only summary to `$GITHUB_STEP_SUMMARY`).
+`fetch-depth: 0` is required so the base ref is available—without it `overbuilt tests` exits 2. To keep a
+report-only job from failing on a transient checkout error, set `continue-on-error: true` and `timeout-minutes`
+on **both** steps:
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  continue-on-error: true
+  timeout-minutes: 2
   with:
     fetch-depth: 0
-- uses: rivendale/overbuilt@e3559b8fa886337253f42236106614a0a6abe313 # or a later commit you have read
+    persist-credentials: false
+- uses: rivendale/overbuilt@b498d96b786c0ee97e7fc1cb32d30588f1d61be8 # v0.2.0 (ai-check-overbuilt)
+  continue-on-error: true
+  timeout-minutes: 3
 ```
 
 Or run the CLI directly:
