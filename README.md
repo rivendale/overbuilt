@@ -100,7 +100,7 @@ command that takes text on standard input:
 overbuilt words https://example.com/ --judge "llm -m your-model"
 ```
 
-Known limits of `words`: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
+Known limits of `words`: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; and a stray HTML tag in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
 
 ```sh
 overbuilt rules
@@ -199,8 +199,10 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
   command without tools for pages you do not control. HTML extraction uses Python's `html.parser`
-  (unclosed skipped/raw-text blocks, non-empty `<math>`, and `<svg>` containing anything outside a fixed
+  (unclosed skipped/raw-text blocks, non-empty `<math>`, declarative shadow `<template shadowrootmode>`,
+  `<plaintext>`, double-escaped script `<!--`, and `<svg>` containing anything outside a fixed
   icon-drawing allowlist report `cannot check completely` while preserving any findings already made;
+  CSS (`display`, `visibility`, `white-space`) and HTML `hidden` attributes are not interpreted;
   HTML5 short comments `<!-->` and `<!--->` close immediately; `<![CDATA[` outside foreign elements ends
   at the first `>`; non-ASCII tag lookalikes such as `<ſcript>` never fold to ASCII tags).
 

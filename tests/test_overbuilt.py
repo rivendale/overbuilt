@@ -594,6 +594,8 @@ class Tests(unittest.TestCase):
             ("<!--><p>Short one.</p><!---><p>Short two.</p>", ["Short one.", "Short two."]),
             ("<!---><p>TODO</p><!-- later -->", ["TODO"]),
             ("<div><pre>TODO&#10;No tracking</pre></div>", ["TODO", "No tracking"]),
+            ("<body>No\ntracking<iframe><p></p></iframe></body>", ["No tracking"]),
+            ("<span>We do not\ntrack you.</span>", ["We do not track you."]),
             ("<template><svg><foreignObject>TODO</foreignObject></svg></template><p>Visible.</p>", ["Visible."]),
             ("<textarea/>No&#32;tracking</textarea>", ["No tracking"]),
             ("<p>Hi</p></", ["Hi", "</"]),
@@ -630,6 +632,9 @@ class Tests(unittest.TestCase):
             "<math><mtext>2+2</mtext></math>", "<math><!--x--></math>",
             "<math><script/></math><p>TODO</p>",
             "<body><script>document.body.append(1);/*<!--<script></script >TODO*/</script>",
+            "<span><template shadowrootmode=open>TODO</template ></span>",
+            "<plaintext/><svg><desc>TODO</desc></svg >",
+            "<plaintext>TODO",
         ):
             self.assertTrue(words_check.check(foreign)["needs_browser"], foreign)
         # Icon <svg> with allowlisted drawing tags + title/desc/style stays checkable

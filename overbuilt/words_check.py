@@ -122,7 +122,7 @@ class _VisibleTextParser(HTMLParser):
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
-        self.has_block = self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
+        self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
     def _active_foreign(self) -> str:
         return self.skip_stack[0] if self.skip_stack and self.skip_stack[0] in ("svg", "math") else ""
@@ -157,7 +157,6 @@ class _VisibleTextParser(HTMLParser):
 
     def _emit_tag(self, tag: str) -> None:
         if tag in _BLOCK_TAGS:
-            self.has_block = True
             self.parts.append((True, " \n "))
         else:
             self.parts.append((False, " "))
@@ -180,10 +179,14 @@ class _VisibleTextParser(HTMLParser):
             elif tag in _SVG_TEXT_TAGS:
                 self._push_skip(tag)
             return
+        if tag == "template" and any(k == "shadowrootmode" for k, _ in attrs):
+            self.refused = True
         if tag in _SKIP_TAGS:
             self._push_skip(tag)
             return
         if not self.skip_stack:
+            if tag == "plaintext":
+                self.refused = True
             if tag == "pre":
                 self._pre_depth += 1
             self._emit_tag(tag)
@@ -210,6 +213,8 @@ class _VisibleTextParser(HTMLParser):
             self._close_implicit_head()
         self._note_tags(tag)
         if not self.skip_stack:
+            if tag == "plaintext":
+                self.refused = True
             self.parts.append((False, " ")) if tag in _SKIP_TAGS else self._emit_tag(tag)
 
     def handle_endtag(self, tag: str) -> None:
@@ -317,10 +322,7 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
             except ValueError:
                 parser.parts.append((False, tail))
                 incomplete = True
-    if parser.has_block:
-        text = "".join(s if keep_nl else re.sub(r"[\r\n]+", " ", s) for keep_nl, s in parser.parts)
-    else:
-        text = "".join(s for _, s in parser.parts)
+    text = "".join(s if keep_nl else re.sub(r"[\r\n]+", " ", s) for keep_nl, s in parser.parts)
     return re.sub(r"[ \t\r\f\v]+", " ", text), parser.saw_script, parser.saw_shell, incomplete
 
 
