@@ -195,7 +195,9 @@ measurements, structural red-tape causes, and traps.
 - `process` sees only the comments and review summaries on the pull request, and counts the author's too.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
-  command without tools for pages you do not control.
+  command without tools for pages you do not control. The tag stripper is regex-based and can misread a
+  spaced closing tag (`</script >`), a self-closing `<svg/>` followed by a later `</svg>`, or `>` inside an
+  attribute; a parser-based reader is tracked in an open issue.
 
 ## Related
 
