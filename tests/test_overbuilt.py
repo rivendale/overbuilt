@@ -582,6 +582,14 @@ class Tests(unittest.TestCase):
         self.assertEqual(cli.returncode, 1, cli.stderr)
         self.assertIn("cannot check", cli.stdout)
 
+    def test_default_globs_classify_checksums_e2e_and_fixtures(self):
+        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-guide.md"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "ignored", p)
+        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-api.py",
+                  "fixtures/seed.json", "apps/api/fixtures/user.json", "scripts/smoke.test.sh"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "test", p)
+        self.assertEqual(common.kind("src/e2e-service/main.py", common.DEFAULTS), "code")
+
 
 if __name__ == "__main__":
     unittest.main()

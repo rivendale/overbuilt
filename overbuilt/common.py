@@ -12,10 +12,13 @@ from pathlib import Path
 DEFAULTS = {
     "test_globs": [
         "test/*", "tests/*", "*/test/*", "*/tests/*", "*/__tests__/*", "e2e/*", "*/e2e/*",
+        "e2e-*.sh", "e2e-*.mjs", "e2e-*.cjs", "e2e-*.js", "e2e-*.ts", "e2e-*.py",
+        "fixtures/*", "*/fixtures/*",
         "test_*.py", "*/test_*.py", "*_test.*", "*.test.*", "*.spec.*", "*_spec.*",
     ],
     "ignore_globs": [
-        "*.md", "*.txt", "*.rst", "*.lock", "*lock.json", "*.svg", "*.png", "*.jpg", "*.snap",
+        "*.md", "*.txt", "*.rst", "*.lock", "*lock.json", "*.sha256", "*.sum",
+        "*.svg", "*.png", "*.jpg", "*.snap",
         "docs/*", "*/docs/*", "vendor/*", "*/vendor/*", "node_modules/*", "*/node_modules/*",
         "dist/*", "build/*", "LICENSE*", ".gitignore",
     ],
@@ -149,7 +152,8 @@ def _shape(key: str) -> str:
 
 
 def _match(path: str, globs: list[str]) -> bool:
-    return any(fnmatch.fnmatch(path, g) for g in globs)
+    name = path.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatch(path if "/" in g else name, g) for g in globs)
 
 
 def kind(path: str, cfg: dict) -> str:
