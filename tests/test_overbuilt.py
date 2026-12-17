@@ -718,9 +718,12 @@ class Tests(unittest.TestCase):
         r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
         self.assertEqual(r2["outcome"], "noticed", r2)
         self.assertIn("FAIL:", r2["tests_said"])
-        # Runner marker classification (crash veto + positive-cause allowlist, exact pytest count, linear time)
+        # Runner marker classification (crash veto + full-line allowlist, exact pytest count, linear time)
         for state, code, raw, want in (
             ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n==== 1 error in 0.12s ====\n", "depends-on-change"),
+            ("unclear", 2, "E   ImportError: missing\nInterrupted: 1 error during collection\n1 error in 0.3s\n", "depends-on-change"),
+            ("unclear", 2, "E   ImportError: missing\nInterrupted: 1 error during collection\n1 failed in 0.3s\n", "unclear"),
+            ("unclear", 2, "E   ImportError: missing\nInterrupted: 1 error during collection\nIllegal instruction\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting test_x.py ____\n==== 1 error in 0.3s ====\n", "unclear"),
             ("fail", 2, "____ ERROR collecting test_x.py ____\nE   ImportError: missing\n==== 1 error in 0.3s ====\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting x.py ____\nInterrupted: user requested cancellation during collection\n", "unclear"),
@@ -729,9 +732,14 @@ class Tests(unittest.TestCase):
             ("unclear", 2, "WARNING: ERROR collecting metrics\nKeyboardInterrupt\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting test_x.py ____\n!!!! KeyboardInterrupt !!!!\n==== 1 error in 0.45s ====\n", "unclear"),
             ("unclear", 101, "error: could not compile `app` (lib test)\nCaused by:\n  process didn't exit successfully: rustc (signal: 9, SIGKILL: kill)\n", "unclear"),
+            ("unclear", 101, "error[E0425]: cannot find function\nerror: could not compile `app`\nworker crashed (exit code 139)\n", "unclear"),
             ("unclear", 101, "error: failed to write to target/debug/deps/lib.rmeta: No space left on device (os error 28)\nerror: could not compile `app` (lib test) due to 1 previous error\n", "unclear"),
             ("unclear", 2, "SIGILL: illegal instruction\nFAIL\tpkg/b [build failed]\n", "unclear"),
             ("unclear", 2, "panic: test timed out after 10s\nFAIL\tpkg/a 10.1s\nFAIL\tpkg/b [build failed]\n", "unclear"),
+            ("unclear", 2, "./app.go:8:2: internal compiler error: unexpected node\nFAIL\tapp [build failed]\n", "unclear"),
+            ("unclear", 2, "./app.go:8:12: pattern data/*: open data: permission denied\nFAIL\tapp [build failed]\n", "unclear"),
+            ("unclear", 2, "E   ImportError: libfoo.so: failed to map segment from shared object\nInterrupted: 1 error during collection\n", "unclear"),
+            ("fail", 1, "FAIL a.test.ts\nerror TS5033: Could not write file 'out.js': EACCES: permission denied\n", "unclear"),
             ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "unclear"),
             ("fail", 1, "Segmentation fault (core dumped)\n", "unclear"),
             ("fail", 1, "fatal error: runtime: out of memory\n", "unclear"),
