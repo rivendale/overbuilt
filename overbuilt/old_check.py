@@ -104,6 +104,12 @@ def _link_out(copy: Copy, commit: str, root: Path) -> str:
     return ""
 
 
+def _links(commit: str, root: Path) -> dict[bytes, bytes]:
+    """Each link this commit tracks: its path, and the blob that holds where it points."""
+    rows = (row.partition(b"\t") for row in git_bytes(["ls-tree", "-r", "-z", commit], root).split(b"\0"))
+    return {name: meta for meta, _, name in rows if meta.startswith(b"120000 ")}
+
+
 def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, inside: Path,
              tests: list[str], trees: list[Path]) -> dict:
     new_tree, old_tree = trees
@@ -112,6 +118,13 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
     git(["worktree", "add", "--detach", str(new_tree), "HEAD"], cwd)
     git(["worktree", "add", "--detach", str(old_tree), mb], cwd)
     new, copy = Copy(new_tree), Copy(old_tree)
+    # The changed tests were written for the folders of the change. Where the old code had a
+    # link instead, a path through it can end up anywhere, so nothing is run on such a pair.
+    now = _links("HEAD", root)
+    for name, meta in sorted(_links(mb, root).items()):
+        if now.get(name) != meta:
+            path = name.decode("utf-8", "surrogateescape")
+            return dict(_skip(f"the old code has a link the change replaced or removed ({path}); not run"))
     not_copied: list[str] = []
     for c, commit, name in ((new, "HEAD", "the change"), (copy, mb, "the old code")):
         if out := _link_out(c, commit, root):

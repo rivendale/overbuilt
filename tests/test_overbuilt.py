@@ -202,21 +202,14 @@ class Tests(unittest.TestCase):
             commit(d, "real folders")
             return d
 
-        # Links that lead out of the repository: nothing is run, from the root or from a subfolder.
-        d = history(outside)
-        for where in (d, d / "sub"):
-            r = old_check.run("main", mark, DEFAULTS, where)
-            self.assertEqual((r["outcome"], r["why"]),
-                             ("skipped", "the old code tracks a link that leads out of the repository (output); not run"))
-        self.assertEqual(list(outside.iterdir()), [], "nothing may be made or run outside the temporary copy")
-        # Links that stay inside: a test is never put under one, and the command never runs in one.
-        d = history("real")
-        r = old_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, d)
-        self.assertEqual((r["outcome"], r["test_files"], r["not_copied"]),
-                         ("unnoticed", ["test_top.py"], ["tests/output/keep.py", "tests/test_shop.py"]), r)
-        r = old_check.run("main", mark, DEFAULTS, d / "sub")
-        self.assertEqual(r["why"], "the folder you ran from is not a real folder in both the change and the old code")
-        self.assertEqual(sorted(p.name for p in (d / "real").iterdir()), ["keep.py"])
+        # Wherever the links led, out of the repository or to a folder inside it: nothing is run or written.
+        for target, kept in ((outside, outside), ("real", None), ("..", None)):
+            d = history(target)
+            for where in (d, d / "sub"):
+                r = old_check.run("main", mark, DEFAULTS, where)
+                self.assertEqual((r["outcome"], r["why"], old_check.flagged(r)),
+                                 ("skipped", "the old code has a link the change replaced or removed (output); not run", False))
+            self.assertEqual(sorted(p.name for p in (kept or d / "real").iterdir()), [] if kept else ["keep.py"])
 
     def test_old_check_gives_both_runs_the_same_files_as_a_checkout_writes_them(self):
         was = SHOP.replace("100", "50")
