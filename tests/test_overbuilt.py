@@ -540,6 +540,10 @@ class Tests(unittest.TestCase):
             "fn f<'a>(x: &'a str) -> bool { a || b }",
         )
         self.assertEqual(break_check._prose_lines("ui.js", b"const re = /[/*]/;\nif (a && b) {}\n"), set())
+        self.assertEqual(break_check.flip("[[ $# -gt 0 ]] && shift", "run.sh"), "[[ $# -gt 0 ]] || shift")
+        self.assertEqual(break_check.flip("if [ $# == 2 ]; then", "run.sh"), "if [ $# != 2 ]; then")
+        self.assertEqual(break_check.flip("name=${1#--} || exit 1", "run.sh"), "name=${1#--} && exit 1")
+        self.assertEqual(break_check.flip('<li v-if="a == b && ok">', "App.vue"), '<li v-if="a != b && ok">')
         d = repo(
             {"app.py": "def ok(a, b):\n    return True\n", "ui.js": "export const x = 1;\n",
              "tests/test_app.py": "import unittest, app\nclass T(unittest.TestCase):\n"
@@ -569,9 +573,9 @@ class Tests(unittest.TestCase):
         d = Path(tempfile.mkdtemp(prefix="overbuilt-spa-"))
         MADE.append(d)
         (d / "spa.html").write_text(spa)
-        cli = subprocess.run([sys.executable, "-m", "overbuilt", "words", "--judge", f"{sys.executable} -c 'raise SystemExit(9)'", "spa.html"],
+        cli = subprocess.run([sys.executable, "-m", "overbuilt", "words", "--strict", "--judge", f"{sys.executable} -c 'raise SystemExit(9)'", "spa.html"],
                              cwd=d, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
-        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertEqual(cli.returncode, 1, cli.stderr)
         self.assertIn("cannot check", cli.stdout)
 
 

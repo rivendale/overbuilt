@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
                 one["judge"] = judged
                 r[target] = one
                 parts.append(words_check.render(target, one, judged))
-                flagged = flagged or bool(one["flagged"])
+                flagged = flagged or bool(one["flagged"]) or bool(one.get("needs_browser"))
             text = "\n".join(parts)
         print(json.dumps(r, indent=2).replace("##[", "\\u0023\\u0023[") if a.json else text)
         return 1 if (a.strict and flagged) else 0

@@ -49,12 +49,13 @@ def _mask_code(text: str, path: str = "") -> str:
     low = path.lower()
     use_hash = not path or low.endswith(HASH_COMMENT) or "." not in Path(path).name
     use_slash = not path or low.endswith(SLASH_COMMENT)
+    mask_strings = use_hash or use_slash
     use_single_quote = not low.endswith(".rs")
     out = list(text)
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
-        if ch in ('"', "'", "`") and (ch != "'" or use_single_quote):
+        if mask_strings and ch in ('"', "'", "`") and (ch != "'" or use_single_quote):
             if text[i:i + 3] in ('"""', "'''"):
                 end = text.find(text[i:i + 3], i + 3)
                 stop = n if end < 0 else end + 3
@@ -76,7 +77,7 @@ def _mask_code(text: str, path: str = "") -> str:
                 out[i:stop] = [" "] * (stop - i)
                 i = stop
                 continue
-        if use_hash and ch == "#" and (path or i == 0 or text[i - 1].isspace()):
+        if use_hash and ch == "#" and (i == 0 or text[i - 1].isspace()):
             out[i:n] = [" "] * (n - i)
             break
         if use_slash and ch == "/" and i + 1 < n and text[i + 1] == "/" and (i == 0 or text[i - 1] != ":"):
@@ -109,7 +110,7 @@ def _prose_lines(path: str, content: bytes) -> set[int]:
     if low.endswith(SLASH_COMMENT):
         prose: set[int] = set()
         in_block = False
-        for lineno, line in enumerate(text.splitlines(), 1):
+        for lineno, line in enumerate(text.split("\n"), 1):
             stripped = line.lstrip()
             if in_block:
                 end = line.find("*/")

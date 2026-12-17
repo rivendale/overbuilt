@@ -61,7 +61,7 @@ JUDGE_PROMPT = (
 
 
 _BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
-_SCRIPT_TAG = re.compile(r"(?i)<script\b")
+_SCRIPT_TAG = re.compile(r"(?i)<script(?:\s|>|/)")
 _HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)\b")
 
 
