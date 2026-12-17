@@ -682,6 +682,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
 
+    def test_default_globs_classify_checksums_and_e2e_scripts(self):
+        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.mjs"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "ignored", p)
+        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-run.bash",
+                  "scripts/e2e-check.cjs"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "test", p)
+        for p in ("e2e-service/main.py", "src/e2e-encryption.ts", "src/fixtures/routes.ts"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "code", p)
+        # Existing user slash-free globs keep matching across directories (never narrowed)
+        self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
+
     def test_words_nav_links_and_our_process_context(self):
         # #25: nav links split into separate lines; bare "our process" is unflagged while page-making prose is caught
         nav_page = ('<nav><a href="/process">Our Process</a> <a href="/team">Meet the Team</a></nav>'

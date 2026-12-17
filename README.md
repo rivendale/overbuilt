@@ -175,7 +175,8 @@ words_never_flag = [                 # required phrases `words` never flags (cas
   "not investment advice", "member fdic", "privacy policy", "last updated",
 ]
 words_min_words = 20                 # below this on a script-drawn HTML page, `words` says it needs a browser
-test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
+test_globs = ["tests/*", "*_test.*"] # replaces default test globs; see common.py
+ignore_globs = ["*.lock", "*.sha256", "*.sum", "generated/*"] # replaces default ignore globs (checksums, lockfiles, generated inventories)
 ```
 
 ## For your agents
