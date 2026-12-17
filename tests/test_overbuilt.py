@@ -572,12 +572,17 @@ class Tests(unittest.TestCase):
         self.assertFalse(rich["needs_browser"])
         spaced = words_check.check("<body><script>" + " ".join(["void 0;"] * 12) + "</script ></body>")
         self.assertTrue(spaced["needs_browser"])
+        unquoted_slash = words_check.check("<body><script data-base=/app/>" + " ".join(["void 0;"] * 12) + "</script></body>")
+        self.assertTrue(unquoted_slash["needs_browser"])
         custom = words_check.check("<script-box></script-box>")
         self.assertFalse(custom["needs_browser"])
         for html_case in (
             "<body><svg/><p>No tracking.</p><svg></svg ><p>Hello.</p></body>",
             "<body><svg/><p>No tracking.</p><svg></svg><p>Hello.</p></body>",
             '<body><svg width="1" /><p>No tracking.</p><svg><path/></svg><p>Hello.</p></body>',
+            '<body><svg aria-label="a > b" /><p>No tracking.</p><svg></svg ></body>',
+            "<body><svg aria-label='a > b' /><p>No tracking.</p><svg></svg></body>",
+            "<header><p>No tracking.</p></header>",
         ):
             res = words_check.check(html_case)
             self.assertEqual([f["sentence"] for f in res["flagged"]], ["No tracking."], html_case)

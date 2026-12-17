@@ -63,11 +63,39 @@ JUDGE_PROMPT = (
 _BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
 _SCRIPT_TAG = re.compile(r"(?i)<script(?:\s|>|/)")
 _HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)(?:\s|>|/)")
+_IGNORED = "script|style|noscript|svg|template|head"
+_OPEN_IGNORED = re.compile(
+    r"(?is)<(" + _IGNORED + r")"
+    r"((?:\s+[^\s\"'>/=]++(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'>]++))?+)*+)"
+    r"\s*(/?)>"
+)
+_CLOSE_IGNORED = {t: re.compile(rf"(?i)</{t}\s*>") for t in _IGNORED.split("|")}
+
+
+def _strip_ignored(source: str) -> str:
+    out, pos = [], 0
+    while True:
+        m = _OPEN_IGNORED.search(source, pos)
+        if not m:
+            break
+        if m.group(3):
+            out += [source[pos:m.start()], " "]
+            pos = m.end()
+            continue
+        close = _CLOSE_IGNORED[m.group(1).lower()].search(source, m.end())
+        if not close:
+            out.append(source[pos:m.end()])
+            pos = m.end()
+            continue
+        out += [source[pos:m.start()], " "]
+        pos = close.end()
+    out.append(source[pos:])
+    return "".join(out)
 
 
 def visible_text(source: str) -> str:
-    s = re.sub(r"(?is)<(?:script|style|noscript|svg|template|head)(?:\s[^>]*)?/>", " ", source)
-    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)(?:\s|>).*?</\1\s*>", " ", s)
+    s = _strip_ignored(source)
+    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", s)
     s = re.sub(r"(?is)<!--.*?-->", " ", s)
     if _BLOCK_TAG.search(s):
         s = re.sub(r"[\r\n]+", " ", s)
