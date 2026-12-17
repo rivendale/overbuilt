@@ -7,6 +7,7 @@ the good answer. The command first has to pass on the change itself. The working
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -21,50 +22,95 @@ PLACE = "{tests}"
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Single-quantifier linear patterns only (no adjacent unbounded quantifiers anywhere).
 _NONZERO_FAILED_RE = re.compile(r"\b[1-9]\d* failed\b")
-_ERRORS_IN_RE = re.compile(r"^\d+ errors? in ")
-_RUST_ERR_CODE_RE = re.compile(r"^error\[E\d+\]:")
-_TS_ERR_CODE_RE = re.compile(r"\bTS[12]\d{3}:")
 _GENERIC_ERR_WORD_RE = re.compile(r"\b(?:fail(?:ed|ure)?|error|exception)\b", re.I)
 
+# Closed message templates (no free-text captures; identifier/path tokens only).
+_PY_MOD_NOT_FOUND_RE = re.compile(r"^ModuleNotFoundError: No module named '[A-Za-z_][A-Za-z0-9_.]*'$")
+_PY_CANNOT_IMPORT_RE = re.compile(
+    r"^ImportError: cannot import name '[A-Za-z_][A-Za-z0-9_]*' from '[A-Za-z_][A-Za-z0-9_.]*'(?: \((?:unknown location|[^\s()\n]+)\))?$"
+)
+_PYTEST_IMPORT_HDR_RE = re.compile(r"^ImportError while importing test module '[^\s'\n]+'\.$")
 _PYTEST_INT_RE = re.compile(r"^Interrupted: (?:1 error|(?:[2-9]\d*|1\d+) errors) during collection$")
-_PYTEST_ERR_SUM_RE = re.compile(r"^[1-9]\d* errors? in \d+(?:\.\d+)?s(?: \([^)]*\))?$")
+_PYTEST_ERR_SUM_RE = re.compile(r"^[1-9]\d* errors? in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?$")
 _PYTEST_COLLECTED_RE = re.compile(r"^collected \d+ items?(?: / \d+ errors?)?$")
-_PYTEST_SHORT_ERR_RE = re.compile(r"^ERROR [^\s:]+$")
-_PY_FILE_FRAME_RE = re.compile(r'^File "[^"]+", line \d+(?:, in \S+)?$')
-_PY_FRAME_RE = re.compile(r"^[^\s:]+\.py:\d+: in \S+$")
-_PY_E_CARET_RE = re.compile(r"^E\s+[\^~]+$")
-_UNITTEST_ERR_HDR_RE = re.compile(r"^ERROR: \S+ \(unittest\.loader\._FailedTest\.[^)]+\)$")
+_PYTEST_SHORT_ERR_RE = re.compile(r"^ERROR [^\s:]+\.py$")
+_PY_FILE_FRAME_RE = re.compile(r'^File "[^\s"\n]+", line [1-9]\d*, in (?:[A-Za-z_][A-Za-z0-9_]*|<[a-z]+>)$')
+_PY_FRAME_RE = re.compile(r"^[^\s:]+\.py:[1-9]\d*: in (?:[A-Za-z_][A-Za-z0-9_]*|<[a-z]+>)$")
+_UNITTEST_ERR_HDR_RE = re.compile(
+    r"^ERROR: [A-Za-z_][A-Za-z0-9_.]* \(unittest\.loader\._FailedTest\.[A-Za-z_][A-Za-z0-9_.]*\)$"
+)
+_UNITTEST_FAIL_IMPORT_RE = re.compile(r"^(?:ImportError: )?Failed to import test module: [A-Za-z_][A-Za-z0-9_.]*$")
 _UNITTEST_RAN_RE = re.compile(r"^Ran [1-9]\d* tests? in \d+(?:\.\d+)?s$")
 _UNITTEST_ERRS_RE = re.compile(r"^FAILED \(errors=[1-9]\d*\)$")
-_CARGO_PROGRESS_RE = re.compile(
-    r"^(?:Compiling|Checking) [A-Za-z0-9_.-]+ v\d+\.|"
-    r"^(?:Downloading|Downloaded|Locking|Updating|Blocking|Finished) |"
-    r"^Running (?:unittests|tests/)",
+
+_RUST_CAUSE_RE = re.compile(
+    r"^error\[E0412\]: cannot find type `[A-Za-z_][A-Za-z0-9_]*` in (?:this scope|module `[A-Za-z_][A-Za-z0-9_:]*`|crate `[A-Za-z_][A-Za-z0-9_]*`)$|"
+    r"^error\[E0425\]: cannot find (?:function|value|struct, variant or union type|unit struct, unit variant or constant) `[A-Za-z_][A-Za-z0-9_]*` in (?:this scope|module `[A-Za-z_][A-Za-z0-9_:]*`|crate `[A-Za-z_][A-Za-z0-9_]*`)$|"
+    r"^error\[E0432\]: unresolved imports? `[A-Za-z_][A-Za-z0-9_:{}*]*(?:, [A-Za-z_][A-Za-z0-9_:{}*]*)*`$|"
+    r"^error\[E0433\]: failed to resolve: (?:use of undeclared (?:crate or module|type) `[A-Za-z_][A-Za-z0-9_:]*`|could not find `[A-Za-z_][A-Za-z0-9_]*` in `[A-Za-z_][A-Za-z0-9_:]*`)$|"
+    r"^error\[E0599\]: no (?:method|function or associated item) named `[A-Za-z_][A-Za-z0-9_]*` found for (?:struct|enum|type|reference|trait) `[A-Za-z0-9_:<>,& ]+` in the current scope$"
 )
-_CARGO_LOC_RE = re.compile(r"^--> [^\s:]+:\d+:\d+$")
+_CARGO_PROGRESS_RE = re.compile(
+    r"^(?:Compiling|Checking|Downloaded) [A-Za-z0-9_.-]+ v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9_.-]+)?(?: \([^\s()\n]+\))?$|"
+    r"^(?:Downloading crates \.\.\.|Updating crates\.io index|Blocking waiting for file lock on (?:package cache|build directory|artifact directory))$|"
+    r"^(?:Locking|Downloaded) [1-9]\d* (?:package|crate)s?(?: to latest compatible versions)?$|"
+    r"^Finished `[A-Za-z0-9_-]+` profile \[[a-z +]+\] target\(s\) in \d+(?:\.\d+)?s$"
+)
+_CARGO_LOC_RE = re.compile(r"^--> [^\s:]+:[1-9]\d*:[1-9]\d*$")
+_CARGO_PIPE_ONLY_RE = re.compile(r"^\|[\s|^~-]*$")
+_CARGO_PIPE_LABEL_RE = re.compile(
+    r"^\|[\s|^~-]*(?:"
+    r"no `[A-Za-z_][A-Za-z0-9_]*` in (?:the root|`[A-Za-z_][A-Za-z0-9_:]*`)|"
+    r"not found in (?:this scope|`[A-Za-z_][A-Za-z0-9_:]*`)|"
+    r"method not found in `[A-Za-z0-9_:<>,& ]+`"
+    r")$"
+)
 _CARGO_EXPLAIN_RE = re.compile(r"^For more information about this error, try `rustc --explain E\d+`\.$")
 _CARGO_MORE_RE = re.compile(r"^Some errors have detailed explanations: E\d+(?:, E\d+)*\.$")
 _CARGO_COULD_NOT_RE = re.compile(
-    r"^error: could not compile `[^`]+`(?: \([^)]+\))?(?: due to [1-9]\d* previous errors?)?(?:; \d+ warnings? emitted)?$"
+    r"^error: could not compile `[A-Za-z0-9_-]+`"
+    r"(?: \((?:lib|build script|(?:lib|bin|test|example|bench)(?: \"[A-Za-z0-9_.-]+\")?(?: test)?)\))?"
+    r"(?: due to [1-9]\d* previous errors?)?(?:; \d+ warnings? emitted)?$"
 )
 _CARGO_ABORTING_RE = re.compile(r"^error: aborting due to [1-9]\d* previous errors?(?:; \d+ warnings? emitted)?$")
-_GO_PKG_HDR_RE = re.compile(r"^# \S+(?: \[\S+\])?$")
-_GO_COMPILE_RE = re.compile(r"^[^\s:]+\.go:\d+:\d+: ")
-_GO_FAIL_RE = re.compile(r"^FAIL[\t ]\S+ \[(?:build|setup) failed\]$")
-_JS_FAIL_HDR_RE = re.compile(r"^FAIL[\t ]+\S+(?: \[[^\]]+\])?$")
+
+_GO_PKG_HDR_RE = re.compile(r"^# [\w.-]+/[\w./-]+(?: \[[\w./-]+\.test\])?$|^# [\w.-]+ \[[\w.-]+\.test\]$")
+_GO_CAUSE_RE = re.compile(
+    r"^[^\s:]+\.go:[1-9]\d*:[1-9]\d*: (?:"
+    r"undefined: [A-Za-z_][A-Za-z0-9_.]*|"
+    r"[A-Za-z_][A-Za-z0-9_]* not declared by package [A-Za-z_][A-Za-z0-9_]*|"
+    r"[A-Za-z0-9_.*\[\]()]+ has no field or method [A-Za-z_][A-Za-z0-9_]*"
+    r")$"
+)
+_GO_TOO_MANY_RE = re.compile(r"^(?:[^\s:]+\.go:[1-9]\d*:[1-9]\d*: )?too many errors$")
+_GO_FAIL_RE = re.compile(r"^FAIL[\t ][\w./-]+ \[(?:build|setup) failed\]$")
+
+_TS2305_RE = re.compile(
+    r"^(?:[^\s:]+\.[cm]?[jt]sx?:\d+:\d+ - )?(?:error )?TS2305: Module '[\w./@\"-]+' has no exported member '[A-Za-z_$][A-Za-z0-9_$]*'\.$"
+)
+_TS2307_RE = re.compile(
+    r"^(?:[^\s:]+\.[cm]?[jt]sx?:\d+:\d+ - )?(?:error )?TS2307: Cannot find module '[\w./@-]+'(?: or its corresponding type declarations)?\.$"
+)
+_JS_CANNOT_FIND_RE = re.compile(
+    r"^(?:Error: )?Cannot find (?:module|package) '[\w./@-]+'(?: from '[\w./@-]+')?(?: imported from [\w./@-]+)?\.?$"
+)
+_JS_FAIL_HDR_RE = re.compile(r"^FAIL[\t ]+[\w./-]+(?: \[[\w./-]+\])?$")
+_JS_AT_FRAME_RE = re.compile(r"^at (?:[A-Za-z_$][\w$.<>]* )?\(?[^\s():]+:\d+:\d+\)?$")
 _JS_SUITES_RE = re.compile(r"^Test Suites:\s+[1-9]\d* failed,(?:\s+\d+ (?:passed|skipped|total),?)+$")
 _JS_TESTS_ZERO_RE = re.compile(r"^Tests:\s+(?:0 failed,\s*)?(?:\d+ (?:passed|skipped|todo),\s*)*\d+ total$")
 _JS_SNAPS_RE = re.compile(r"^Snapshots:\s+\d+ total$")
 _JS_TIME_RE = re.compile(r"^Time:\s+\d+(?:\.\d+)?\s*m?s(?:,\s*estimated \d+\s*s)?$")
-_CODE_FRAME_RE = re.compile(r"^(?:>\s*)?\d+\s*\|")
+
+_CODE_FRAME_RE = re.compile(r"^(?:>\s*)?[1-9]\d*\s*\|")
 _CARET_ONLY_RE = re.compile(r"^[\^~]+$")
-_EXC_HEAD_RE = re.compile(r"^(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b|error:|fatal |panic:|SIG[A-Z]{2,}\b)")
 _CRASH_HINT_RE = re.compile(
     r"internal compiler error|illegal instruction|segmentation fault|core dumped|bus error|"
-    r"out of memory|worker crashed|exit code \d+|fatal error:|process didn't exit successfully|"
-    r"no space left on device|os error \d+|permission denied|\b(?:eacces|enospc|eperm|eio)\b|"
+    r"out of memory|cannot allocate memory|oomkilled|worker crashed|exit code \d+|"
+    r"exited with status|fatal error:|process didn't exit successfully|"
+    r"no space left on device|too many open files|os error \d+|permission denied|"
+    r"\b(?:eacces|enospc|eperm|eio|emfile|enomem)\b|"
     r"read-only file system|input/output error|shared object|failed to map segment|\bdlopen\b|"
-    r"undefined symbol",
+    r"undefined symbol|timed out",
     re.I,
 )
 _ANY_SIG_RE = re.compile(r"\bSIG[A-Z]{2,}\d?\b")
@@ -79,11 +125,6 @@ _CRASH_SIG_NUM_RE = re.compile(
 )
 _CRASH_LINE_HEAD_RE = re.compile(r"^(?:Killed|Terminated|Aborted|Timeout)(?:$|[\s:(])")
 _CRASH_SOFT_WORD_RE = re.compile(r"\b(?:killed|terminated|aborted|panicked|interrupted)\b", re.I)
-_JS_IMPORT_MARKERS = (
-    "Cannot find module", "Cannot find package", "Cannot resolve dependency",
-    "ERR_MODULE_NOT_FOUND", "Failed to resolve import",
-)
-_PY_PRE_PREFIXES = ("ModuleNotFoundError:", "ImportError:", "SyntaxError:", "IndentationError:")
 _FAIL_PREFIXES = (
     "FAILED", "FAIL:", "FAIL ", "FAIL\t", "ERROR:", "E ", "● ",
     "AssertionError", "ModuleNotFoundError", "ImportError", "SyntaxError",
@@ -93,6 +134,25 @@ _FAIL_PREFIXES = (
 
 def _has_crash_hint(s: str) -> bool:
     return bool(_CRASH_HINT_RE.search(s) or _ANY_SIG_RE.search(s))
+
+
+def _is_valid_py_source_line(s: str) -> bool:
+    """True only if s parses as Python source (and is not a bare identifier like OOMKilled)."""
+    if len(s) > 400 or _has_crash_hint(s):
+        return False
+    try:
+        tree = ast.parse(s)
+    except SyntaxError:
+        return False
+    if not tree.body:
+        return False
+    if len(tree.body) == 1:
+        stmt = tree.body[0]
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Name):
+            return False
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+            return False
+    return True
 
 
 def _is_pytest_collect_hdr(s: str) -> bool:
@@ -107,16 +167,16 @@ def _is_pytest_interrupted(s: str) -> bool:
 
 
 def _is_py_cause(s: str) -> bool:
-    trimmed_e = s[2:].lstrip(" \t") if s.startswith("E ") else s
-    return trimmed_e.startswith(_PY_PRE_PREFIXES) and not _has_crash_hint(s)
+    t = s[2:].lstrip(" \t") if s.startswith("E ") else s
+    return bool(_PY_MOD_NOT_FOUND_RE.match(t) or _PY_CANNOT_IMPORT_RE.match(t)) and not _has_crash_hint(s)
 
 
 def _is_rust_cause(s: str) -> bool:
-    return bool(_RUST_ERR_CODE_RE.match(s)) and not _has_crash_hint(s)
+    return bool(_RUST_CAUSE_RE.match(s)) and not _has_crash_hint(s)
 
 
 def _is_go_cause(s: str) -> bool:
-    return bool(_GO_COMPILE_RE.match(s)) and not _has_crash_hint(s)
+    return bool(_GO_CAUSE_RE.match(s)) and not _has_crash_hint(s)
 
 
 def _crash_line(lines: list[str], has_body_fail: bool) -> str:
@@ -147,10 +207,10 @@ def _is_go_build_summary(s: str) -> bool:
 
 
 def _is_js_import_line(s: str) -> bool:
-    return (any(m in s for m in _JS_IMPORT_MARKERS) or bool(_TS_ERR_CODE_RE.search(s))) and not _has_crash_hint(s)
+    return bool(_TS2305_RE.match(s) or _TS2307_RE.match(s) or _JS_CANNOT_FIND_RE.match(s)) and not _has_crash_hint(s)
 
 
-def _line_ok_pytest(indent: int, s: str, in_source_ctx: bool) -> bool:
+def _line_ok_pytest(indent: int, s: str, in_source_ctx: bool, after_source: bool) -> bool:
     if _has_crash_hint(s):
         return False
     if (
@@ -158,40 +218,40 @@ def _line_ok_pytest(indent: int, s: str, in_source_ctx: bool) -> bool:
         or _is_pytest_collect_hdr(s)
         or _is_pytest_interrupted(s)
         or _is_pytest_err_summary(s)
+        or _PYTEST_IMPORT_HDR_RE.match(s)
         or _PY_FILE_FRAME_RE.match(s)
         or _PY_FRAME_RE.match(s)
-        or _PY_E_CARET_RE.match(s)
-        or _CARET_ONLY_RE.match(s)
         or _PYTEST_SHORT_ERR_RE.match(s)
         or _PYTEST_COLLECTED_RE.match(s)
         or in_source_ctx
+        or (after_source and _CARET_ONLY_RE.match(s))
     ):
         return True
     if s.startswith("=") and s.endswith("=") and s.strip("= ").lower() in (
-        "errors", "short test summary info", "test session starts", "warnings summary",
+        "errors", "short test summary info", "test session starts",
     ):
         return True
     return (
-        s in ("Traceback:", "Traceback (most recent call last):", "collecting ...")
-        or s.startswith("ImportError while importing test module ")
-        or s.startswith("Hint: make sure your test modules/packages have valid Python names.")
-        or s.startswith(("rootdir: ", "configfile: ", "cachedir: ")) and len(s.split()) == 2
-        or (s.startswith("E ") and _PY_FILE_FRAME_RE.match(s[2:].lstrip(" \t")))
+        s in (
+            "Traceback:", "Traceback (most recent call last):", "collecting ...",
+            "Hint: make sure your test modules/packages have valid Python names.",
+        )
+        or (s.startswith(("rootdir: ", "configfile: ", "cachedir: ")) and len(s.split()) == 2)
     )
 
 
-def _line_ok_unittest(indent: int, s: str, in_source_ctx: bool) -> bool:
+def _line_ok_unittest(indent: int, s: str, in_source_ctx: bool, after_source: bool) -> bool:
     if _has_crash_hint(s):
         return False
     return bool(
         _is_py_cause(s)
-        or s.startswith("Failed to import test module:")
+        or _UNITTEST_FAIL_IMPORT_RE.match(s)
         or _UNITTEST_ERR_HDR_RE.match(s)
         or _UNITTEST_RAN_RE.match(s)
         or _UNITTEST_ERRS_RE.match(s)
         or _PY_FILE_FRAME_RE.match(s)
-        or _CARET_ONLY_RE.match(s)
         or in_source_ctx
+        or (after_source and _CARET_ONLY_RE.match(s))
         or s == "Traceback (most recent call last):"
         or (set(s) <= {"E"})
         or (set(s) <= {"="})
@@ -199,35 +259,34 @@ def _line_ok_unittest(indent: int, s: str, in_source_ctx: bool) -> bool:
     )
 
 
-def _line_ok_cargo(indent: int, s: str, _in_source_ctx: bool) -> bool:
+def _line_ok_cargo(indent: int, s: str, in_frame: bool, _unused: bool) -> bool:
     if _has_crash_hint(s):
         return False
     return bool(
         _is_rust_cause(s)
         or _CARGO_PROGRESS_RE.match(s)
         or _CARGO_LOC_RE.match(s)
+        or (in_frame and (_CARGO_PIPE_ONLY_RE.match(s) or _CARGO_PIPE_LABEL_RE.match(s) or _CODE_FRAME_RE.match(s)))
         or _CARGO_EXPLAIN_RE.match(s)
         or _CARGO_MORE_RE.match(s)
         or _CARGO_COULD_NOT_RE.match(s)
         or _CARGO_ABORTING_RE.match(s)
-        or s.startswith(("|", "= note: ", "= help: ", "note: ", "help: ", "warning: "))
-        or _CODE_FRAME_RE.match(s)
     )
 
 
-def _line_ok_go(indent: int, s: str, _in_source_ctx: bool) -> bool:
+def _line_ok_go(indent: int, s: str, _a: bool, _b: bool) -> bool:
     if _has_crash_hint(s):
         return False
     return bool(
         _is_go_cause(s)
         or _is_go_build_summary(s)
         or _GO_PKG_HDR_RE.match(s)
-        or s in ("FAIL", "too many errors")
-        or (indent > 0 and s.startswith(("have ", "want ")))
+        or _GO_TOO_MANY_RE.match(s)
+        or s == "FAIL"
     )
 
 
-def _line_ok_js(indent: int, s: str, _in_source_ctx: bool) -> bool:
+def _line_ok_js(indent: int, s: str, _a: bool, _b: bool) -> bool:
     if _has_crash_hint(s):
         return False
     return bool(
@@ -239,9 +298,8 @@ def _line_ok_js(indent: int, s: str, _in_source_ctx: bool) -> bool:
         or _JS_SNAPS_RE.match(s)
         or _JS_TIME_RE.match(s)
         or s == "Ran all test suites."
-        or (s.startswith("Ran all test suites matching ") and s.endswith("."))
-        or (indent > 0 and s.startswith("at "))
-        or s.startswith("|")
+        or (indent > 0 and _JS_AT_FRAME_RE.match(s))
+        or _CARGO_PIPE_ONLY_RE.match(s)
         or _CODE_FRAME_RE.match(s)
         or _CARET_ONLY_RE.match(s)
     )
@@ -257,7 +315,7 @@ _RUNNER_LINE_OK = {
 
 
 def _allowlisted_pre_exec(runner: str, rows: list[tuple[int, str]]) -> bool:
-    """RULE 2 (full-line allowlist): promote only if every non-blank line matches the runner grammar and a cause exists."""
+    """RULE 2 (closed full-line allowlist): every non-blank line matches closed runner grammar + positive cause."""
     if runner == "pytest" and not any(_is_pytest_interrupted(s) for _, s in rows):
         return False
     causes = {"pytest": _is_py_cause, "unittest": _is_py_cause, "cargo": _is_rust_cause,
@@ -266,15 +324,27 @@ def _allowlisted_pre_exec(runner: str, rows: list[tuple[int, str]]) -> bool:
         return False
     line_ok = _RUNNER_LINE_OK[runner]
     frame_indent: int | None = None
+    after_source = False
+    in_rust_frame = False
     for indent, s in rows:
+        if runner == "cargo":
+            if _CARGO_LOC_RE.match(s):
+                in_rust_frame = True
+            elif not (_CARGO_PIPE_ONLY_RE.match(s) or _CARGO_PIPE_LABEL_RE.match(s) or _CODE_FRAME_RE.match(s)):
+                in_rust_frame = False
+            if not line_ok(indent, s, in_rust_frame, False):
+                return False
+            continue
         is_frame = (
             (runner in ("pytest", "unittest") and bool(_PY_FILE_FRAME_RE.match(s)))
             or (runner == "pytest" and bool(_PY_FRAME_RE.match(s)))
         )
-        in_source_ctx = frame_indent is not None and indent > frame_indent and not _EXC_HEAD_RE.match(s)
-        frame_indent = indent if is_frame else None
-        if not line_ok(indent, s, in_source_ctx):
+        in_source_ctx = frame_indent is not None and indent > frame_indent and _is_valid_py_source_line(s)
+        ok = line_ok(indent, s, in_source_ctx, after_source)
+        if not ok:
             return False
+        after_source = in_source_ctx
+        frame_indent = indent if is_frame else None
     return True
 
 
@@ -283,13 +353,12 @@ def _is_pre_detail_line(s: str) -> bool:
         _is_py_cause(s)
         or _is_pytest_collect_hdr(s)
         or _is_pytest_interrupted(s)
-        or s.startswith("Failed to import test module:")
-        or s.startswith("error: could not compile")
+        or bool(_UNITTEST_FAIL_IMPORT_RE.match(s))
+        or bool(_CARGO_COULD_NOT_RE.match(s))
         or _is_rust_cause(s)
         or _is_go_cause(s)
         or _is_go_build_summary(s)
-        or s.startswith("Test suite failed to run")
-        or s.startswith("● Test suite failed to run")
+        or s in ("Test suite failed to run", "● Test suite failed to run")
         or _is_js_import_line(s)
     )
 
@@ -301,7 +370,7 @@ def _is_fail_detail_line(s: str) -> bool:
         or _is_rust_cause(s)
         or _is_go_cause(s)
         or _is_go_build_summary(s)
-        or s.startswith("Test suite failed to run")
+        or s in ("Test suite failed to run", "● Test suite failed to run")
         or _is_js_import_line(s)
         or "AssertionError:" in s
         or "expect(" in s
@@ -352,14 +421,14 @@ def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tup
     rows = [(len(ln) - len(ln.lstrip(" \t")), s) for ln in clean.splitlines() if (s := ln.strip())]
     lines = [s for _, s in rows]
     is_unittest_load = code == 1 and any(
-        s.startswith("Failed to import test module:") or "unittest.loader._FailedTest" in s for s in lines
+        _UNITTEST_FAIL_IMPORT_RE.match(s) or "unittest.loader._FailedTest" in s for s in lines
     )
     has_body_fail = any(_is_body_fail_line(s, is_unittest_load) for s in lines)
     if crash := _crash_line(lines, has_body_fail):
         return "unclear", crash
     is_pytest_collect = code == 2 and any(_is_pytest_interrupted(s) or _is_pytest_collect_hdr(s) for s in lines)
-    is_cargo_compile = code == 101 and any(s.startswith("error: could not compile") for s in lines)
-    is_go_build = code == 2 and any(_is_go_build_summary(s) for s in lines)
+    is_cargo_compile = code == 101 and any(_CARGO_COULD_NOT_RE.match(s) for s in lines)
+    is_go_build = code in (1, 2) and any(_is_go_build_summary(s) for s in lines)
     if state == "unclear":
         if not has_body_fail:
             for matched, runner in ((is_pytest_collect, "pytest"), (is_cargo_compile, "cargo"), (is_go_build, "go")):
@@ -368,8 +437,7 @@ def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tup
         return state, fallback
     if state == "fail":
         is_js_load = code == 1 and any(
-            s.startswith("Test suite failed to run") or s.startswith("● Test suite failed to run")
-            or s.startswith("FAIL ") or s.startswith("FAIL\t")
+            s in ("Test suite failed to run", "● Test suite failed to run") or _JS_FAIL_HDR_RE.match(s)
             for s in lines
         ) and any(_is_js_import_line(s) for s in lines)
         if not has_body_fail:

@@ -718,28 +718,79 @@ class Tests(unittest.TestCase):
         r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
         self.assertEqual(r2["outcome"], "noticed", r2)
         self.assertIn("FAIL:", r2["tests_said"])
-        # Runner marker classification (crash veto + full-line allowlist, exact pytest count, linear time)
+        # Real throwaway runner transcripts (pytest 9.0.2, cargo, go 1.22+) must all promote
+        real_pytest = (
+            "==================================== ERRORS ====================================\n"
+            "_________________________ ERROR collecting test_mod.py _________________________\n"
+            "ImportError while importing test module '/tmp/pyt/test_mod.py'.\n"
+            "Hint: make sure your test modules/packages have valid Python names.\n"
+            "Traceback:\n"
+            "/usr/lib/python3.12/importlib/__init__.py:90: in import_module\n"
+            "    return _bootstrap._gcd_import(name[level:], package, level)\n"
+            "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+            "test_mod.py:1: in <module>\n"
+            "    from mod import added\n"
+            "E   ImportError: cannot import name 'added' from 'mod' (/tmp/pyt/mod.py)\n"
+            "=========================== short test summary info ============================\n"
+            "ERROR test_mod.py\n"
+            "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n"
+            "1 error in 0.05s\n"
+        )
+        real_cargo = (
+            "   Compiling demo v0.1.0 (/tmp/cargo-tx)\n"
+            "error[E0432]: unresolved import `demo::added`\n"
+            " --> tests/api.rs:1:5\n"
+            "  |\n"
+            "1 | use demo::added;\n"
+            "  |     ^^^^^^-----\n"
+            "  |           |\n"
+            "  |           no `added` in the root\n\n"
+            "For more information about this error, try `rustc --explain E0432`.\n"
+            "error: could not compile `demo` (test \"api\") due to 1 previous error\n"
+        )
+        real_go = (
+            "# example.com/demo [example.com/demo.test]\n"
+            "./demo_test.go:3:35: undefined: Added\n"
+            "FAIL\texample.com/demo [build failed]\n"
+            "FAIL\n"
+        )
+        # Runner marker classification (crash veto + closed-template full-line allowlist, linear time)
         for state, code, raw, want in (
-            ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n==== 1 error in 0.12s ====\n", "depends-on-change"),
-            ("unclear", 2, "E   ImportError: missing\nInterrupted: 1 error during collection\n1 error in 0.3s\n", "depends-on-change"),
-            ("unclear", 2, "E   ImportError: missing\nInterrupted: 1 error during collection\n1 failed in 0.3s\n", "unclear"),
-            ("unclear", 2, "E   ImportError: missing\nInterrupted: 1 error during collection\nIllegal instruction\n", "unclear"),
+            ("unclear", 2, real_pytest, "depends-on-change"),
+            ("unclear", 101, real_cargo, "depends-on-change"),
+            ("fail", 1, real_go, "depends-on-change"),
+            ("unclear", 2, real_go, "depends-on-change"),
+            ("unclear", 2, "E   ModuleNotFoundError: No module named 'new_mod'\nInterrupted: 1 error during collection\n1 error in 0.3s\n", "depends-on-change"),
+            ("unclear", 2, "E   ImportError: cannot import name 'foo' from 'mod'\nInterrupted: 1 error during collection\n1 failed in 0.3s\n", "unclear"),
+            ("unclear", 2, "E   ImportError: cannot import name 'foo' from 'mod'\nInterrupted: 1 error during collection\nIllegal instruction\n", "unclear"),
+            ("unclear", 2, "E   ImportError: cannot allocate memory\nInterrupted: 1 error during collection\n", "unclear"),
+            ("unclear", 2, "test_x.py:1: in <module>\n    worker timed out after 30s\nE   ImportError: cannot import name 'foo' from 'mod'\nInterrupted: 1 error during collection\n", "unclear"),
+            ("unclear", 2, "test_x.py:1: in <module>\n    Error: OOMKilled\nE   ImportError: cannot import name 'foo' from 'mod'\nInterrupted: 1 error during collection\n", "unclear"),
+            ("unclear", 2, real_pytest + "ERROR OOMKilled\n", "unclear"),
+            ("fail", 1, real_go + "# OOMKilled\n", "unclear"),
+            ("unclear", 101, real_cargo.replace("use demo::added;", "worker exited with status 137 (OOMKilled)"), "unclear"),
+            ("unclear", 101, "error[E0432]: unresolved import `cannot allocate memory`\nerror: could not compile `demo`\n", "unclear"),
+            ("fail", 1, "FAIL a.test.js\nCannot find module './new'\n1 | Error: EMFILE: too many open files\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting test_x.py ____\n==== 1 error in 0.3s ====\n", "unclear"),
-            ("fail", 2, "____ ERROR collecting test_x.py ____\nE   ImportError: missing\n==== 1 error in 0.3s ====\n", "unclear"),
+            ("fail", 2, "____ ERROR collecting test_x.py ____\nE   ImportError: cannot import name 'foo' from 'mod'\n==== 1 error in 0.3s ====\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting x.py ____\nInterrupted: user requested cancellation during collection\n", "unclear"),
             ("unclear", 2, "Interrupted: 1 error during collection was interrupted by user\n", "unclear"),
-            ("unclear", 2, "____ ERROR collecting x.py ____\nE   ImportError: cannot import name 'foo'\nE   OSError: No space left on device\n!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!\n", "unclear"),
+            ("unclear", 2, "____ ERROR collecting x.py ____\nE   ImportError: cannot import name 'foo' from 'mod'\nE   OSError: No space left on device\n!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!\n", "unclear"),
             ("unclear", 2, "WARNING: ERROR collecting metrics\nKeyboardInterrupt\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting test_x.py ____\n!!!! KeyboardInterrupt !!!!\n==== 1 error in 0.45s ====\n", "unclear"),
             ("unclear", 101, "error: could not compile `app` (lib test)\nCaused by:\n  process didn't exit successfully: rustc (signal: 9, SIGKILL: kill)\n", "unclear"),
-            ("unclear", 101, "error[E0425]: cannot find function\nerror: could not compile `app`\nworker crashed (exit code 139)\n", "unclear"),
+            ("unclear", 101, "error[E0425]: cannot find function `new_fn` in this scope\nerror: could not compile `app`\nworker crashed (exit code 139)\n", "unclear"),
+            ("unclear", 101, "error[E0425]: cannot find function `new_fn` in this scope\nnote: rustc exited with status 137 (OOMKilled)\nerror: could not compile `app`\n", "unclear"),
+            ("unclear", 101, "error[E0425]: cannot find function `new_fn` in this scope\nwarning: build worker timed out after 60s\nerror: could not compile `app`\n", "unclear"),
             ("unclear", 101, "error: failed to write to target/debug/deps/lib.rmeta: No space left on device (os error 28)\nerror: could not compile `app` (lib test) due to 1 previous error\n", "unclear"),
             ("unclear", 2, "SIGILL: illegal instruction\nFAIL\tpkg/b [build failed]\n", "unclear"),
             ("unclear", 2, "panic: test timed out after 10s\nFAIL\tpkg/a 10.1s\nFAIL\tpkg/b [build failed]\n", "unclear"),
             ("unclear", 2, "./app.go:8:2: internal compiler error: unexpected node\nFAIL\tapp [build failed]\n", "unclear"),
+            ("unclear", 2, "./app.go:8:2: could not import fmt (open /tmp/fmt.a: too many open files)\nFAIL\tapp [build failed]\n", "unclear"),
             ("unclear", 2, "./app.go:8:12: pattern data/*: open data: permission denied\nFAIL\tapp [build failed]\n", "unclear"),
             ("unclear", 2, "E   ImportError: libfoo.so: failed to map segment from shared object\nInterrupted: 1 error during collection\n", "unclear"),
             ("fail", 1, "FAIL a.test.ts\nerror TS5033: Could not write file 'out.js': EACCES: permission denied\n", "unclear"),
+            ("fail", 1, "FAIL a.test.js\nworker timed out: Cannot find module './new'\n", "unclear"),
             ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "unclear"),
             ("fail", 1, "Segmentation fault (core dumped)\n", "unclear"),
             ("fail", 1, "fatal error: runtime: out of memory\n", "unclear"),
@@ -751,11 +802,10 @@ class Tests(unittest.TestCase):
             ("fail", 1, "FAIL src/a.test.ts\nTest Suites: 1 failed, 1 total\nTests: 0 total\nCannot find package './new'\n", "depends-on-change"),
             ("fail", 1, "FAIL a.test.js\n● Test suite failed to run\nCannot find module './new'\n", "depends-on-change"),
             ("fail", 1, "FAIL src/a.test.ts\n● Test suite failed to run\nsrc/a.test.ts:1:10 - error TS2305: Module '\"./mod\"' has no exported member 'added'.\n", "depends-on-change"),
-            ("fail", 1, "FAIL a.test.js\n● lazy load\nCannot find module foo\n    at Object.<anonymous> (a.test.js:5:1)\n", "noticed"),
-            ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nFor more information about this error, try `rustc --explain E0425`.\nerror: could not compile `app` (lib test) due to 1 previous error\n", "depends-on-change"),
-            ("unclear", 2, "pkg/api_test.go:10:2: undefined: NewFn\nFAIL\tpkg/api [build failed]\n", "depends-on-change"),
-            ("unclear", 3, "ImportError: failed to load runner plugin\n", "unclear"),
-            ("fail", 3, "ImportError: failed to load runner plugin\n", "noticed"),
+            ("fail", 1, "FAIL a.test.js\n● lazy load\nCannot find module './foo'\n    at Object.<anonymous> (a.test.js:5:1)\n", "noticed"),
+            ("unclear", 101, "error[E0425]: cannot find function `new_fn` in this scope\nFor more information about this error, try `rustc --explain E0425`.\nerror: could not compile `app` (lib test) due to 1 previous error\n", "depends-on-change"),
+            ("unclear", 3, "ImportError: cannot import name 'foo' from 'mod'\n", "unclear"),
+            ("fail", 3, "ImportError: cannot import name 'foo' from 'mod'\n", "noticed"),
             ("fail", 1, "Failed to load runner configuration\n", "noticed"),
             ("fail", 1, "ERROR: test_bad (unittest.loader._FailedTest.test_bad)\nFailed to import test module: test_bad\nERROR: runTest (sample.T.runTest)\nValueError: boom\nFAILED (errors=2)\n", "noticed"),
             ("fail", 1, 'FAILED tests/test_timeout.py::test_timeout - AssertionError: assert "aborted" == "ok"\n=== 1 failed in 0.02s ===\n', "noticed"),
