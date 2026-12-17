@@ -625,8 +625,11 @@ class Tests(unittest.TestCase):
             '<svg><foreignObject width="0" height="0"><p>TODO</p></foreignObject></svg>',
             "<svg>stray text</svg>", "<svg><style><p>TODO</p></style></svg>",
             "<svg><fence/></svg>", "<svg><desc><style/>TODO</desc></svg>",
+            "<svg></br><desc>TODO</desc></svg >", "<svg></p><desc>TODO</desc></svg>",
+            "<svg></desc><desc>TODO</desc></svg>",
             "<math><mtext>2+2</mtext></math>", "<math><!--x--></math>",
             "<math><script/></math><p>TODO</p>",
+            "<body><script>document.body.append(1);/*<!--<script></script >TODO*/</script>",
         ):
             self.assertTrue(words_check.check(foreign)["needs_browser"], foreign)
         # Icon <svg> with allowlisted drawing tags + title/desc/style stays checkable
@@ -644,9 +647,9 @@ class Tests(unittest.TestCase):
         for big in ('<a title="&#' + '1' * 4301 + ';">TODO</a>', '&#' + '1' * 4301 + '; TODO'):
             r = words_check.check(big)
             self.assertEqual(len(r["flagged"]), 1, big)
-        # Rule 1 (refuse at EOF) & Rule 2 (scripts at any depth, including text-mode title, + iframe/noframes skipped)
+        # Rule 1 (refuse at EOF) & Rule 2 (scripts at any depth, including raw-text noscript, + iframe/noframes skipped)
         self.assertTrue(words_check.check('<svg><script href="x"/></svg>')["needs_browser"])
-        self.assertTrue(words_check.check("<svg><title><script src=x></script></title></svg>")["needs_browser"])
+        self.assertTrue(words_check.check("<noscript><script src=x></script></noscript>")["needs_browser"])
         self.assertTrue(words_check.check("<script src=x></script><iframe>" + "<img> " * 20 + "</iframe>")["needs_browser"])
         self.assertTrue(words_check.check("<script src=x></script><textarea/>" + " &nbsp;" * 20 + "</textarea>")["needs_browser"])
         unclosed = words_check.check("<p>" + "word " * 25 + "TODO.</p><svg><path><p>prose</p>")
@@ -670,7 +673,7 @@ class Tests(unittest.TestCase):
         many = words_check.check("<p>Before.</p>" + "<!--" * 20000)
         self.assertEqual(words_check.sentences(many["text"]), ["Before."])
         self.assertFalse(many["needs_browser"])
-        deep = words_check.check("<svg>" * 4000 + "</p>" * 4000)
+        deep = words_check.check("<template>" * 4000 + "</p>" * 4000)
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
 

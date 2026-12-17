@@ -110,7 +110,8 @@ class _VisibleTextParser(HTMLParser):
 
     Skips raw-text/non-visible HTML blocks; inside <svg> allows only icon-drawing tags
     (_SVG_ALLOW), comments, and tag-free text inside title/desc/style; refuses anything
-    else in <svg> or any non-empty <math> via foreign_refused -> incomplete/needs_browser.
+    else in <svg>, any non-empty <math>, or double-escaped script comments (`<!--` in
+    `<script>`) via `refused` -> incomplete/needs_browser.
     """
 
     CDATA_CONTENT_ELEMENTS = ("script", "style", "noscript", "xmp", "iframe", "noembed", "noframes")
@@ -121,7 +122,7 @@ class _VisibleTextParser(HTMLParser):
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
-        self.has_block = self.saw_markup = self.saw_script = self.saw_shell = self.foreign_refused = False
+        self.has_block = self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
     def _active_foreign(self) -> str:
         return self.skip_stack[0] if self.skip_stack and self.skip_stack[0] in ("svg", "math") else ""
@@ -175,7 +176,7 @@ class _VisibleTextParser(HTMLParser):
         foreign = self._active_foreign()
         if foreign:
             if foreign == "math" or tag not in _SVG_ALLOW or self.skip_stack[-1] in _SVG_TEXT_TAGS:
-                self.foreign_refused = True
+                self.refused = True
             elif tag in _SVG_TEXT_TAGS:
                 self._push_skip(tag)
             return
@@ -193,7 +194,7 @@ class _VisibleTextParser(HTMLParser):
             self.saw_markup = True
             self._note_tags(tag)
             if foreign == "math" or tag not in _SVG_ALLOW or self.skip_stack[-1] in _SVG_TEXT_TAGS:
-                self.foreign_refused = True
+                self.refused = True
             return
         if tag in _SKIP_TAGS and tag not in ("svg", "math"):
             self.handle_starttag(tag, attrs)
@@ -214,8 +215,13 @@ class _VisibleTextParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         self.saw_markup = True
         if self.skip_stack:
-            if self._active_foreign() == "math" and tag != "math":
-                self.foreign_refused = True
+            foreign = self._active_foreign()
+            if foreign == "math" and tag != "math":
+                self.refused = True
+            elif foreign == "svg" and tag != "svg" and (
+                tag not in _SVG_ALLOW or (tag in _SVG_TEXT_TAGS and self.skip_stack[-1] != tag)
+            ):
+                self.refused = True
             if self._skip_counts.get(tag):
                 while self.skip_stack:
                     if self._pop_skip_one() == tag:
@@ -233,12 +239,15 @@ class _VisibleTextParser(HTMLParser):
         if self.skip_stack:
             foreign = self._active_foreign()
             if foreign == "math" and data.strip():
-                self.foreign_refused = True
+                self.refused = True
             elif foreign == "svg":
                 if self.skip_stack[-1] not in _SVG_TEXT_TAGS and data.strip():
-                    self.foreign_refused = True
+                    self.refused = True
                 elif self.skip_stack[-1] in ("style", "title") and "<" in data:
-                    self.foreign_refused = True
+                    self.refused = True
+            elif (self.cdata_elem == "script" or self.skip_stack[-1] == "script") and "<!--" in data:
+                self.saw_script = True
+                self.refused = True
             if (foreign or self.cdata_elem != "title") and _SCRIPT_IN_DATA.search(data):
                 self.saw_script = True
             return
@@ -247,7 +256,7 @@ class _VisibleTextParser(HTMLParser):
     def handle_comment(self, data: str) -> None:
         self.saw_markup = True
         if self._active_foreign() == "math":
-            self.foreign_refused = True
+            self.refused = True
         elif not self.skip_stack:
             self.parts.append((False, " "))
 
@@ -256,7 +265,7 @@ class _VisibleTextParser(HTMLParser):
 
     def parse_html_declaration(self, i: int) -> int:
         if self._active_foreign() and self.rawdata.startswith("<![", i):
-            self.foreign_refused = True
+            self.refused = True
         if not self._active_foreign() and self.rawdata[i:i + 9].upper() == "<![CDATA[":
             gt = self.rawdata.find(">", i + 2)
             if gt < 0:
@@ -298,7 +307,7 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
             plain = safe
             parse_failed = True
         return re.sub(r"[ \t\r\f\v]+", " ", plain), False, False, parse_failed
-    incomplete = parse_failed or parser.foreign_refused or bool(parser.skip_stack) or (parser.cdata_elem is not None)
+    incomplete = parse_failed or parser.refused or bool(parser.skip_stack) or (parser.cdata_elem is not None)
     if unfinished_markup:
         if _UNFINISHED_TAG_OR_CDATA.match(tail):
             incomplete = True
