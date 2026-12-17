@@ -199,9 +199,9 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
   command without tools for pages you do not control. HTML extraction uses Python's `html.parser`
-  (unclosed `script`, `style`, `noscript`, `svg`, `template`, `head`, `title`, `iframe`, `noembed`,
-  and `noframes` blocks report `cannot check completely` while preserving any findings already made;
-  HTML5 short comments `<!-->` and `<!--->` close immediately; `<![CDATA[` outside `svg`/`math` ends
+  (unclosed skipped/raw-text blocks, non-empty `<math>`, and `<svg>` containing anything outside a fixed
+  icon-drawing allowlist report `cannot check completely` while preserving any findings already made;
+  HTML5 short comments `<!-->` and `<!--->` close immediately; `<![CDATA[` outside foreign elements ends
   at the first `>`; non-ASCII tag lookalikes such as `<ſcript>` never fold to ASCII tags).
 
 ## Related

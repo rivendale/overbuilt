@@ -586,15 +586,14 @@ class Tests(unittest.TestCase):
         cases = [
             ("<script>bad</script ><p>Spaced end.</p>", ["Spaced end."]),
             ("<script>bad</script\n><p>Newline end.</p>", ["Newline end."]),
-            ("<svg width='1' /><p>Keep me.</p><svg>drop</svg>", ["Keep me."]),
+            ("<svg width='1' /><p>Keep me.</p><svg><path d='M0 0'/></svg>", ["Keep me."]),
             ("<svg/><p>Keep A.</p></svg><p>Keep B.</p>", ["Keep A.", "Keep B."]),
             ("<script data-base=/app/>var x=1;</script><p>Slash attr.</p>", ["Slash attr."]),
             ('<svg aria-label="a > b" /><p>Quoted gt.</p>', ["Quoted gt."]),
-            ("<!-- <svg> --><p>After comment.</p><svg>drop</svg>", ["After comment."]),
+            ("<!-- <svg> --><p>After comment.</p><svg><circle r='1'/></svg>", ["After comment."]),
             ("<!--><p>Short one.</p><!---><p>Short two.</p>", ["Short one.", "Short two."]),
             ("<!---><p>TODO</p><!-- later -->", ["TODO"]),
             ("<div><pre>TODO&#10;No tracking</pre></div>", ["TODO", "No tracking"]),
-            ('<svg><foreignObject width="100" height="100"><p>TODO</p></foreignObject></svg >', ["TODO"]),
             ("<template><svg><foreignObject>TODO</foreignObject></svg></template><p>Visible.</p>", ["Visible."]),
             ("<textarea/>No&#32;tracking</textarea>", ["No tracking"]),
             ("<p>Hi</p></", ["Hi", "</"]),
@@ -602,9 +601,6 @@ class Tests(unittest.TestCase):
             ("<head><title>T</title><p>Omitted body too.</p>", ["Omitted body too."]),
             ("<head><title>T</title>Bare text after head.", ["Bare text after head."]),
             ("<script/>var x = '<script>';</script><p>After self-closed script.</p>", ["After self-closed script."]),
-            ("<svg><script/></svg><p>After svg script.</p>", ["After svg script."]),
-            ("<math><script/></math><p>TODO</p>", ["TODO"]),
-            ("<math><mtext><![CDATA[>TODO]]></mtext></math>", [">TODO"]),
             ("<noscript><script></noscript><p>TODO</p>", ["TODO"]),
             ("<p>Hi</p><![CDATA[><p>TODO</p>", ["Hi", "TODO"]),
             ("x<y and TODO", ["x<y and TODO"]),
@@ -621,6 +617,22 @@ class Tests(unittest.TestCase):
         self.assertFalse(plain_bang["needs_browser"])
         self.assertEqual(len(plain_bang["flagged"]), 1)
         self.assertFalse(words_check.check("<title>&lt;script&gt;</title><p>Hi</p>")["needs_browser"])
+        self.assertFalse(words_check.check("<iframe><ſcript></iframe>")["needs_browser"])
+        # Foreign-content allowlist refuses non-icon <svg> and non-empty <math> loudly
+        for foreign in (
+            "<svg><p>Breakout</p></svg>", "<svg><text>Chart</text></svg>",
+            "<svg><svg></svg></svg>", "<svg><![cdata[x]]></svg>",
+            '<svg><foreignObject width="0" height="0"><p>TODO</p></foreignObject></svg>',
+            "<svg>stray text</svg>", "<svg><style><p>TODO</p></style></svg>",
+            "<svg><fence/></svg>", "<svg><desc><style/>TODO</desc></svg>",
+            "<math><mtext>2+2</mtext></math>", "<math><!--x--></math>",
+            "<math><script/></math><p>TODO</p>",
+        ):
+            self.assertTrue(words_check.check(foreign)["needs_browser"], foreign)
+        # Icon <svg> with allowlisted drawing tags + title/desc/style stays checkable
+        icon = '<svg><title>Icon</title><defs><linearGradient><stop/></linearGradient></defs><g><path d="M0 0"/></g></svg><p>Clean.</p>'
+        self.assertFalse(words_check.check(icon)["needs_browser"])
+        self.assertEqual(words_check.sentences(words_check.visible_text(icon)), ["Clean."])
         # Unfinished tag/CDATA tails keep findings where visible and set needs_browser=True
         tail_tag = words_check.check("<p>Hi</p>x<y and TODO")
         self.assertTrue(tail_tag["needs_browser"] and len(tail_tag["flagged"]) == 1)
