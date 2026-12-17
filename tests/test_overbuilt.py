@@ -718,14 +718,21 @@ class Tests(unittest.TestCase):
         r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
         self.assertEqual(r2["outcome"], "noticed", r2)
         self.assertIn("FAIL:", r2["tests_said"])
-        # Runner marker classification (crash veto on all quiet paths, exact pytest count, Jest bullet, linear time)
+        # Runner marker classification (crash veto + positive-cause allowlist, exact pytest count, linear time)
         for state, code, raw, want in (
-            ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n", "depends-on-change"),
+            ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n==== 1 error in 0.12s ====\n", "depends-on-change"),
+            ("unclear", 2, "____ ERROR collecting test_x.py ____\n==== 1 error in 0.3s ====\n", "unclear"),
+            ("fail", 2, "____ ERROR collecting test_x.py ____\nE   ImportError: missing\n==== 1 error in 0.3s ====\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting x.py ____\nInterrupted: user requested cancellation during collection\n", "unclear"),
             ("unclear", 2, "Interrupted: 1 error during collection was interrupted by user\n", "unclear"),
+            ("unclear", 2, "____ ERROR collecting x.py ____\nE   ImportError: cannot import name 'foo'\nE   OSError: No space left on device\n!!!!!!!! Interrupted: 2 errors during collection !!!!!!!!\n", "unclear"),
             ("unclear", 2, "WARNING: ERROR collecting metrics\nKeyboardInterrupt\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting test_x.py ____\n!!!! KeyboardInterrupt !!!!\n==== 1 error in 0.45s ====\n", "unclear"),
             ("unclear", 101, "error: could not compile `app` (lib test)\nCaused by:\n  process didn't exit successfully: rustc (signal: 9, SIGKILL: kill)\n", "unclear"),
+            ("unclear", 101, "error: failed to write to target/debug/deps/lib.rmeta: No space left on device (os error 28)\nerror: could not compile `app` (lib test) due to 1 previous error\n", "unclear"),
+            ("unclear", 2, "SIGILL: illegal instruction\nFAIL\tpkg/b [build failed]\n", "unclear"),
+            ("unclear", 2, "panic: test timed out after 10s\nFAIL\tpkg/a 10.1s\nFAIL\tpkg/b [build failed]\n", "unclear"),
+            ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "unclear"),
             ("fail", 1, "Segmentation fault (core dumped)\n", "unclear"),
             ("fail", 1, "fatal error: runtime: out of memory\n", "unclear"),
             ("fail", 1, "+++ Timeout +++\n", "unclear"),
@@ -735,9 +742,10 @@ class Tests(unittest.TestCase):
             ("fail", 1, "--- FAIL: TestFoo (0.00s)\nsignal: killed\nFAIL\tpkg\t0.03s\n", "unclear"),
             ("fail", 1, "FAIL src/a.test.ts\nTest Suites: 1 failed, 1 total\nTests: 0 total\nCannot find package './new'\n", "depends-on-change"),
             ("fail", 1, "FAIL a.test.js\n● Test suite failed to run\nCannot find module './new'\n", "depends-on-change"),
+            ("fail", 1, "FAIL src/a.test.ts\n● Test suite failed to run\nsrc/a.test.ts:1:10 - error TS2305: Module '\"./mod\"' has no exported member 'added'.\n", "depends-on-change"),
             ("fail", 1, "FAIL a.test.js\n● lazy load\nCannot find module foo\n    at Object.<anonymous> (a.test.js:5:1)\n", "noticed"),
-            ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nerror: could not compile `app`\n", "depends-on-change"),
-            ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "depends-on-change"),
+            ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nFor more information about this error, try `rustc --explain E0425`.\nerror: could not compile `app` (lib test) due to 1 previous error\n", "depends-on-change"),
+            ("unclear", 2, "pkg/api_test.go:10:2: undefined: NewFn\nFAIL\tpkg/api [build failed]\n", "depends-on-change"),
             ("unclear", 3, "ImportError: failed to load runner plugin\n", "unclear"),
             ("fail", 3, "ImportError: failed to load runner plugin\n", "noticed"),
             ("fail", 1, "Failed to load runner configuration\n", "noticed"),

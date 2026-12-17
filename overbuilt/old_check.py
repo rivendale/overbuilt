@@ -27,11 +27,21 @@ _TS_ERR_CODE_RE = re.compile(r"\bTS\d{4}:")
 _GENERIC_ERR_WORD_RE = re.compile(r"\b(?:fail(?:ed|ure)?|error|exception)\b", re.I)
 
 _PYTEST_INT_RE = re.compile(r"^Interrupted: (?:1 error|(?:[2-9]\d*|1\d+) errors) during collection$")
+_GO_COMPILE_RE = re.compile(r"^[^\s:]+\.go:\d+:\d+: ")
+_UNITTEST_ERRS_RE = re.compile(r"^FAILED \(errors=[1-9]\d*\)$")
+_PY_FRAME_RE = re.compile(r"^[^\s:]+\.py:\d+: in \S+")
+_CODE_FRAME_RE = re.compile(r"^(?:>\s*)?\d+\s*\|")
+_EXC_HEAD_RE = re.compile(r"^(?:[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b|error:|fatal |panic:|SIG[A-Z]{2,}\b)")
+_ABNORMAL_WORD_RE = re.compile(
+    r"error|fatal|panic|signal|killed|terminated|aborted|timeout|timed out|interrupted|exception",
+    re.I,
+)
+_ABNORMAL_SIG_RE = re.compile(r"\bSIG[A-Z]{2,}\d?\b")
 _CRASH_PHRASES = (
     "keyboardinterrupt", "segmentation fault", "core dumped",
     "out of memory", "process didn't exit successfully", "fatal error:",
 )
-_CRASH_SIGNAL_RE = re.compile(r"\b(?:SIGKILL|SIGSEGV|SIGABRT|SIGBUS|SIGTERM)\b")
+_CRASH_SIGNAL_RE = re.compile(r"\bSIG(?:KILL|SEGV|ABRT|BUS|TERM|ILL|FPE|TRAP|SYS|PIPE|ALRM)\b")
 _CRASH_SIG_NUM_RE = re.compile(
     r"\bsignal(?::\s*(?:\d+|killed|terminated|aborted|interrupt|segmentation|bus|illegal)\b|\s+\d+\b)",
     re.I,
@@ -56,6 +66,23 @@ def _is_pytest_collect_hdr(s: str) -> bool:
 
 def _is_pytest_interrupted(s: str) -> bool:
     return bool(_PYTEST_INT_RE.match(s.strip("! ")))
+
+
+def _is_py_cause(s: str) -> bool:
+    trimmed_e = s[2:].lstrip(" \t") if s.startswith("E ") else s
+    return trimmed_e.startswith(_PY_PRE_PREFIXES)
+
+
+def _is_rust_cause(s: str) -> bool:
+    return bool(_RUST_ERR_CODE_RE.match(s))
+
+
+def _is_go_cause(s: str) -> bool:
+    return bool(_GO_COMPILE_RE.match(s))
+
+
+def _is_abnormal_line(s: str) -> bool:
+    return bool(_ABNORMAL_WORD_RE.search(s) or _ABNORMAL_SIG_RE.search(s))
 
 
 def _crash_line(lines: list[str], has_body_fail: bool) -> str:
@@ -89,15 +116,78 @@ def _is_js_import_line(s: str) -> bool:
     return any(m in s for m in _JS_IMPORT_MARKERS) or bool(_TS_ERR_CODE_RE.search(s))
 
 
+def _allowlisted_pre_exec(runner: str, rows: list[tuple[int, str]]) -> bool:
+    """RULE 2 (allowlist): promote only if a positive cause exists and every abnormal line is recognized."""
+    if runner == "pytest" and not any(_is_pytest_interrupted(s) for _, s in rows):
+        return False
+    causes = {"pytest": _is_py_cause, "unittest": _is_py_cause, "cargo": _is_rust_cause,
+              "go": _is_go_cause, "js": _is_js_import_line}[runner]
+    if not any(causes(s) for _, s in rows):
+        return False
+    frame_indent: int | None = None
+    for indent, s in rows:
+        is_frame = (
+            (runner in ("pytest", "unittest") and s.startswith('File "'))
+            or (runner == "pytest" and bool(_PY_FRAME_RE.match(s)))
+        )
+        in_source_ctx = frame_indent is not None and indent > frame_indent and not _EXC_HEAD_RE.match(s)
+        frame_indent = indent if is_frame else None
+        if not _is_abnormal_line(s):
+            continue
+        if causes(s) or is_frame or in_source_ctx:
+            continue
+        if runner == "pytest" and (
+            _is_pytest_collect_hdr(s)
+            or _is_pytest_interrupted(s)
+            or _is_pytest_err_summary(s)
+            or s.strip("= ") == "ERRORS"
+            or s.startswith("ImportError while importing test module ")
+            or (s.startswith("ERROR ") and " - " not in s and len(s.split()) == 2)
+        ):
+            continue
+        if runner == "unittest" and (
+            s.startswith("Failed to import test module:")
+            or (s.startswith("ERROR:") and "unittest.loader._FailedTest" in s)
+            or bool(_UNITTEST_ERRS_RE.match(s))
+        ):
+            continue
+        if runner == "cargo" and (
+            s.startswith("error: could not compile")
+            or s.startswith("error: aborting due to ")
+            or s.startswith("For more information about this error,")
+            or s.startswith("Some errors have detailed explanations:")
+            or s.startswith("--> ")
+            or s.startswith("|")
+            or bool(_CODE_FRAME_RE.match(s))
+        ):
+            continue
+        if runner == "go" and (
+            _is_go_build_summary(s)
+            or (s.startswith("# ") and len(s.split()) <= 3)
+        ):
+            continue
+        if runner == "js" and (
+            s.startswith("Test suite failed to run")
+            or s.startswith("● Test suite failed to run")
+            or ((s.startswith("FAIL ") or s.startswith("FAIL\t")) and len(s.split()) <= 5)
+            or (indent > 0 and s.startswith("at "))
+            or s.startswith("|")
+            or bool(_CODE_FRAME_RE.match(s))
+        ):
+            continue
+        return False
+    return True
+
+
 def _is_pre_detail_line(s: str) -> bool:
-    trimmed_e = s[2:].lstrip(" \t") if s.startswith("E ") else s
     return (
-        trimmed_e.startswith(_PY_PRE_PREFIXES)
+        _is_py_cause(s)
         or _is_pytest_collect_hdr(s)
         or _is_pytest_interrupted(s)
         or s.startswith("Failed to import test module:")
         or s.startswith("error: could not compile")
-        or bool(_RUST_ERR_CODE_RE.match(s))
+        or _is_rust_cause(s)
+        or _is_go_cause(s)
         or _is_go_build_summary(s)
         or s.startswith("Test suite failed to run")
         or s.startswith("● Test suite failed to run")
@@ -109,7 +199,8 @@ def _is_fail_detail_line(s: str) -> bool:
     return (
         s.startswith(_FAIL_PREFIXES)
         or _is_pytest_collect_hdr(s)
-        or bool(_RUST_ERR_CODE_RE.match(s))
+        or _is_rust_cause(s)
+        or _is_go_cause(s)
         or _is_go_build_summary(s)
         or s.startswith("Test suite failed to run")
         or _is_js_import_line(s)
@@ -159,23 +250,22 @@ def _is_body_fail_line(s: str, is_unittest_load: bool) -> bool:
 
 def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tuple[str, str]:
     clean = _ANSI.sub("", raw)
-    lines = [s for ln in clean.splitlines() if (s := ln.strip())]
+    rows = [(len(ln) - len(ln.lstrip(" \t")), s) for ln in clean.splitlines() if (s := ln.strip())]
+    lines = [s for _, s in rows]
     is_unittest_load = code == 1 and any(
         s.startswith("Failed to import test module:") or "unittest.loader._FailedTest" in s for s in lines
     )
     has_body_fail = any(_is_body_fail_line(s, is_unittest_load) for s in lines)
     if crash := _crash_line(lines, has_body_fail):
         return "unclear", crash
-    saw_pytest_hdr = any(_is_pytest_collect_hdr(s) for s in lines)
-    is_pytest_collect = code == 2 and (
-        any(_is_pytest_interrupted(s) for s in lines)
-        or (saw_pytest_hdr and any(_is_pytest_err_summary(s) for s in lines))
-    )
+    is_pytest_collect = code == 2 and any(_is_pytest_interrupted(s) or _is_pytest_collect_hdr(s) for s in lines)
     is_cargo_compile = code == 101 and any(s.startswith("error: could not compile") for s in lines)
     is_go_build = code == 2 and any(_is_go_build_summary(s) for s in lines)
     if state == "unclear":
-        if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build):
-            return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
+        if not has_body_fail:
+            for matched, runner in ((is_pytest_collect, "pytest"), (is_cargo_compile, "cargo"), (is_go_build, "go")):
+                if matched and _allowlisted_pre_exec(runner, rows):
+                    return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
         return state, fallback
     if state == "fail":
         is_js_load = code == 1 and any(
@@ -183,8 +273,16 @@ def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tup
             or s.startswith("FAIL ") or s.startswith("FAIL\t")
             for s in lines
         ) and any(_is_js_import_line(s) for s in lines)
-        if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build or is_unittest_load or is_js_load):
-            return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
+        if not has_body_fail:
+            candidates = (
+                (is_pytest_collect, "pytest"), (is_cargo_compile, "cargo"), (is_go_build, "go"),
+                (is_unittest_load, "unittest"), (is_js_load, "js"),
+            )
+            matched_runners = [runner for matched, runner in candidates if matched]
+            if matched_runners:
+                if any(_allowlisted_pre_exec(r, rows) for r in matched_runners):
+                    return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
+                return "unclear", _first_failing_line(lines, fallback, prefer_pre=False)
         return "noticed", _first_failing_line(lines, fallback, prefer_pre=False)
     return state, fallback
 
