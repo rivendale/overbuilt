@@ -98,7 +98,7 @@ command that takes text on standard input:
 overbuilt words https://example.com/ --judge "llm -m your-model"
 ```
 
-Known limits of the regex-based `words` parser: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and a word, digit, or quote, inflating the sentence count; lines inside `<pre>` blocks are joined when the page contains block tags; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined.
+Known limits of the regex-based `words` parser: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; lines inside `<pre>` blocks are joined when the page contains block tags; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
 
 ```sh
 overbuilt rules
@@ -161,7 +161,10 @@ break_fail_codes = [1]               # exit codes that mean "a test failed"; [] 
 review_words_per_changed_line = 10   # before `process` flags a pull request
 agent_rule_line_budget = 100         # lines per agent instruction file before `rules` flags it
 agent_rule_files = ["AGENTS.md", "CLAUDE.md"] # root-relative files `rules` checks
-words_never_flag = ["not investment advice"]  # required phrases `words` never flags (case-insensitive substring)
+words_never_flag = [                 # required phrases `words` never flags (case-insensitive substring)
+  "not investment advice", "member fdic", "privacy policy", "last updated",
+]
+words_min_words = 20                 # below this on a script-drawn HTML page, `words` says it needs a browser
 test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
 ```
 

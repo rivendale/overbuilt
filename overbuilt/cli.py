@@ -73,8 +73,8 @@ def main(argv: list[str] | None = None) -> int:
             r, parts = {}, []
             for target in a.targets:
                 one = words_check.check(words_check.read(target, local_only=a.local_only),
-                                        never_flag=cfg["words_never_flag"])
-                judged = words_check.judge(one["text"], a.judge) if a.judge else None
+                                        never_flag=cfg["words_never_flag"], min_words=cfg["words_min_words"])
+                judged = words_check.judge(one["text"], a.judge) if (a.judge and not one.get("needs_browser")) else None
                 del one["text"]
                 one["judge"] = judged
                 r[target] = one

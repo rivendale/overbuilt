@@ -19,7 +19,7 @@ Classification rule that worked in practice: treat a file as a test if it sits u
 
 ## 2. Checks that earned their place
 
-- **New tests against old code (`overbuilt old`).** Run the test command on the new code, then (if that passes) check out the PR's changed test files on top of the base commit's source and run it again. A new test that still passes on the old code proves nothing about the change. Up to two runs, no mutation engine.
+- **New tests against old code (`overbuilt old`).** Copy the PR's changed test files onto a temporary checkout of the base commit, run the test command on the new code first, and if that passes run it on the old checkout too. A new test that still passes on the old code proves nothing about the change. Up to two runs, no mutation engine.
 - **Where the expected value came from.** The weakest agent-written tests assert whatever the code happened to return when the agent ran it. Reviewer question that catches it: *"which line of the requirement gives this number?"*
 - **Process weight per changed line (`overbuilt process`).** Review notes and words divided by changed lines. Sorting ascending by PR size surfaces documentation and config changes carrying heavy ceremony.
 - **Tests of things you do not own (`overbuilt tests`).** Tests whose subject is a config file or a third-party library rather than your own behavior.

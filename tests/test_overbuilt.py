@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from overbuilt import break_check, old_check, process_check, rules_check, tests_check, words_check  # noqa: E402
+from overbuilt import break_check, common, old_check, process_check, rules_check, tests_check, words_check  # noqa: E402
 from overbuilt.common import DEFAULTS, Fail, load_config  # noqa: E402
 
 
@@ -529,6 +529,50 @@ class Tests(unittest.TestCase):
         self.assertIn("zero trackers.", judged)
         plain_judge = words_check.judge(both["text"], echo_cmd)
         self.assertIn("Not investment advice.", plain_judge)
+
+    def test_break_check_skips_comments_strings_and_docstrings(self):
+        self.assertIsNone(break_check.flip('msg = "at least 3 letters or digits and no control"', "common.py"))
+        self.assertIsNone(break_check.flip("x = 1  # if a and b", "shop.py"))
+        self.assertIsNone(break_check.flip("const x = 1; // a && b", "app.js"))
+        self.assertEqual(break_check.flip("if a and b:  # or c", "shop.py"), "if a or b:  # or c")
+        self.assertEqual(
+            break_check.flip("fn f<'a>(x: &'a str) -> bool { a && b }", "lib.rs"),
+            "fn f<'a>(x: &'a str) -> bool { a || b }",
+        )
+        self.assertEqual(break_check._prose_lines("ui.js", b"const re = /[/*]/;\nif (a && b) {}\n"), set())
+        d = repo(
+            {"app.py": "def ok(a, b):\n    return True\n", "ui.js": "export const x = 1;\n",
+             "tests/test_app.py": "import unittest, app\nclass T(unittest.TestCase):\n"
+                                  "    def test_ok(self): self.assertFalse(app.ok(True, False))\n"},
+            {"app.py": 'def ok(a, b):\n    """Check whether a and b are true.\n    Returns a or b.\n    """\n'
+                       '    note = "a and b"\n    return a and b\n',
+             "ui.js": "/*\n a && b\n true\n*/\nconst re = /[/*]/;\nexport const x = 1;\n"},
+        )
+        res = break_check.run("main", [sys.executable, "-m", "unittest", "-q", "tests/test_app.py"],
+                              common.DEFAULTS, cwd=d, samples=5)
+        self.assertEqual(res["candidates"], 1, res)
+        self.assertEqual(res["noticed"], 1, res)
+
+    def test_words_check_reports_needs_browser_for_script_drawn_pages(self):
+        import os
+        spa = '<!doctype html><html><body><div id="root"></div><script src="/app.js"></script></body></html>'
+        r = words_check.check(spa)
+        self.assertTrue(r["needs_browser"])
+        out = words_check.render("spa.html", r)
+        self.assertIn("cannot check", out)
+        self.assertNotIn("nothing flagged", out)
+        plain = words_check.check("<!-- <script src='/x.js'></script> --><p>Short plain note.</p>")
+        self.assertFalse(plain["needs_browser"])
+        self.assertIn("nothing flagged", words_check.render("note.html", plain))
+        rich = words_check.check("<p>" + " ".join(["word"] * 25) + "</p><script src='/a.js'></script>")
+        self.assertFalse(rich["needs_browser"])
+        d = Path(tempfile.mkdtemp(prefix="overbuilt-spa-"))
+        MADE.append(d)
+        (d / "spa.html").write_text(spa)
+        cli = subprocess.run([sys.executable, "-m", "overbuilt", "words", "--judge", f"{sys.executable} -c 'raise SystemExit(9)'", "spa.html"],
+                             cwd=d, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertIn("cannot check", cli.stdout)
 
 
 if __name__ == "__main__":

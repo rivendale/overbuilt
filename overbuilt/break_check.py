@@ -7,15 +7,17 @@ worktree: the working tree is never touched.
 """
 from __future__ import annotations
 
+import io
 import os
 import random
 import re
 import shutil
 import subprocess
 import tempfile
+import tokenize
 from pathlib import Path
 
-from .common import NO_HOOKS, Fail, added_lines, clean_env, git, kind, repo_root, safe_text
+from .common import NO_HOOKS, Fail, added_lines, clean_env, git, git_bytes, kind, repo_root, safe_text
 
 # (pattern, replacement). The first that matches a line is used.
 FLIPS = [
@@ -32,18 +34,115 @@ FLIPS = [
 COMMENT = re.compile(r"^\s*(#|//|/\*|\*|--|;|\"\"\"|''')")
 # In these files < and > are redirects far more often than comparisons.
 SHELL = (".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmd")
+HASH_COMMENT = (".py", ".sh", ".bash", ".zsh", ".fish", ".rb", ".pl", ".r", ".gd", ".mk")
+SLASH_COMMENT = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".rs", ".go",
+                 ".c", ".h", ".cc", ".cpp", ".java", ".kt", ".cs", ".swift", ".php", ".dart", ".scala", ".zig")
 ANGLE = {"<", ">", "<=", ">="}
+_PY_PROSE_TOKENS = {
+    tokenize.STRING, tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE,
+    tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER,
+}
+
+
+def _mask_code(text: str, path: str = "") -> str:
+    """Replace string literals and comments with spaces (preserving offsets) so flip() edits code only."""
+    low = path.lower()
+    use_hash = not path or low.endswith(HASH_COMMENT) or "." not in Path(path).name
+    use_slash = not path or low.endswith(SLASH_COMMENT)
+    use_single_quote = not low.endswith(".rs")
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'", "`") and (ch != "'" or use_single_quote):
+            if text[i:i + 3] in ('"""', "'''"):
+                end = text.find(text[i:i + 3], i + 3)
+                stop = n if end < 0 else end + 3
+                out[i:stop] = [" "] * (stop - i)
+                i = stop
+                continue
+            j, closed = i + 1, False
+            while j < n:
+                if text[j] == "\\" and ch != "`":
+                    j += 2
+                    continue
+                if text[j] == ch:
+                    closed = True
+                    j += 1
+                    break
+                j += 1
+            if closed or ch in ('"', "`") or i == 0 or not text[i - 1].isalnum():
+                stop = min(j, n)
+                out[i:stop] = [" "] * (stop - i)
+                i = stop
+                continue
+        if use_hash and ch == "#" and (path or i == 0 or text[i - 1].isspace()):
+            out[i:n] = [" "] * (n - i)
+            break
+        if use_slash and ch == "/" and i + 1 < n and text[i + 1] == "/" and (i == 0 or text[i - 1] != ":"):
+            out[i:n] = [" "] * (n - i)
+            break
+        if use_slash and ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            stop = n if end < 0 else end + 2
+            out[i:stop] = [" "] * (stop - i)
+            i = stop
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _prose_lines(path: str, content: bytes) -> set[int]:
+    """1-based line numbers holding only docstrings, comments, or string literals."""
+    low = path.lower()
+    text = content.decode("utf-8", "replace")
+    total = text.count("\n") + 1
+    if low.endswith(".py"):
+        code_lines: set[int] = set()
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+                if tok.type not in _PY_PROSE_TOKENS:
+                    code_lines.update(range(tok.start[0], tok.end[0] + 1))
+        except (tokenize.TokenError, IndentationError):
+            return set()
+        return set(range(1, total + 1)) - code_lines
+    if low.endswith(SLASH_COMMENT):
+        prose: set[int] = set()
+        in_block = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.lstrip()
+            if in_block:
+                end = line.find("*/")
+                if end < 0:
+                    prose.add(lineno)
+                else:
+                    if not line[end + 2:].strip():
+                        prose.add(lineno)
+                    in_block = False
+            elif stripped.startswith("/*"):
+                end = stripped.find("*/", 2)
+                if end < 0:
+                    prose.add(lineno)
+                    in_block = True
+                elif not stripped[end + 2:].strip():
+                    prose.add(lineno)
+        return prose
+    return set()
 
 
 def flip(text: str, path: str = "") -> str | None:
     if COMMENT.match(text):
         return None
+    masked = _mask_code(text, path)
+    if not masked.strip():
+        return None
     shell = path.endswith(SHELL) or "." not in Path(path).name and path != ""
     for rx, rep in FLIPS:
         if shell and rep in ANGLE:
             continue
-        if rx.search(text):
-            return rx.sub(rep, text, count=1)
+        m = rx.search(masked)
+        if m:
+            return text[:m.start()] + rep + text[m.end():]
     return None
 
 
@@ -125,14 +224,27 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         seed: int = 0) -> dict:
     if not cmd:
         raise Fail("give the test command after --, for example: overbuilt break -- pytest -q")
+    root = repo_root(cwd)
     added = added_lines(base, cwd)
-    candidates = [(p, n, t, m) for p, rows in sorted(added.items()) if kind(p, cfg) == "code"
-                  for n, t in rows if (m := flip(t, p))]
+    candidates = []
+    for p, rows in sorted(added.items()):
+        if not rows or kind(p, cfg) != "code":
+            continue
+        prose: set[int] = set()
+        if p.lower().endswith((".py", *SLASH_COMMENT)):
+            try:
+                size = int(git_bytes(["cat-file", "-s", f"HEAD:{p}"], root).strip())
+                if size <= 2_000_000:
+                    prose = _prose_lines(p, git_bytes(["cat-file", "blob", f"HEAD:{p}"], root))
+            except (Fail, ValueError):
+                prose = set()
+        for n, t in rows:
+            if n not in prose and (m := flip(t, p)):
+                candidates.append((p, n, t, m))
     random.Random(seed).shuffle(candidates)
     picked = candidates[: samples or int(cfg["break_samples"])]
     timeout = int(cfg["break_timeout"])
     codes = list(cfg.get("break_fail_codes") or [])
-    root = repo_root(cwd)
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     tree = tmp / "tree"

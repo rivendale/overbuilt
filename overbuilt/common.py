@@ -33,6 +33,7 @@ DEFAULTS = {
         "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md",
     ],
     "words_never_flag": [],
+    "words_min_words": 20,
 }
 
 

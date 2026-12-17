@@ -61,6 +61,8 @@ JUDGE_PROMPT = (
 
 
 _BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
+_SCRIPT_TAG = re.compile(r"(?i)<script\b")
+_HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)\b")
 
 
 def visible_text(source: str) -> str:
@@ -139,7 +141,7 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def check(source: str, never_flag: list[str] | None = None) -> dict:
+def check(source: str, never_flag: list[str] | None = None, min_words: int = 20) -> dict:
     text = visible_text(source)
     sents = sentences(text)
     keep = [_norm(p) for p in (never_flag or []) if isinstance(p, str) and sum(ch.isalnum() for ch in p) >= 3]
@@ -158,8 +160,15 @@ def check(source: str, never_flag: list[str] | None = None) -> dict:
                 break
     total = sum(len(s.split()) for s in sents)
     flagged = sum(len(f["sentence"].split()) for f in found)
+    no_comments = re.sub(r"(?is)<!--.*?-->", " ", source)
+    needs_browser = (
+        not found
+        and total < min_words
+        and (bool(_SCRIPT_TAG.search(no_comments)) or (total == 0 and bool(_HTML_SHELL.search(no_comments))))
+    )
     return {"words": total, "sentences": len(sents), "flagged": found, "flagged_words": flagged,
             "skipped": skipped, "share": flagged / total if total else 0.0,
+            "needs_browser": needs_browser, "min_words": min_words,
             "text": "\n".join(judge_sents) if skipped else text}
 
 
@@ -181,6 +190,12 @@ def judge(text: str, command: str) -> str:
 
 
 def render(target: str, r: dict, judged: str | None = None) -> str:
+    if r.get("needs_browser"):
+        out = [
+            f"words: {safe_text(target)}: {r['words']} visible words; cannot check (script-drawn page, needs a browser)",
+            f"  not checked: fewer than {r.get('min_words', 20)} visible words in the raw HTML; render it in a browser first",
+        ]
+        return "\n".join(out)
     skipped = f"; {r['skipped']} skipped by never-flag" if r.get("skipped") else ""
     out = [f"words: {safe_text(target)}: {r['words']} visible words; {len(r['flagged'])} sentences a visitor did not need "
            f"({r['share']:.0%} of the words){skipped}"]
