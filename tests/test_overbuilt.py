@@ -572,8 +572,15 @@ class Tests(unittest.TestCase):
         self.assertFalse(rich["needs_browser"])
         spaced = words_check.check("<body><script>" + " ".join(["void 0;"] * 12) + "</script ></body>")
         self.assertTrue(spaced["needs_browser"])
-        custom = words_check.check("<script-box>Short custom tag.</script-box>")
+        custom = words_check.check("<script-box></script-box>")
         self.assertFalse(custom["needs_browser"])
+        for html_case in (
+            "<body><svg/><p>No tracking.</p><svg></svg ><p>Hello.</p></body>",
+            "<body><svg/><p>No tracking.</p><svg></svg><p>Hello.</p></body>",
+            '<body><svg width="1" /><p>No tracking.</p><svg><path/></svg><p>Hello.</p></body>',
+        ):
+            res = words_check.check(html_case)
+            self.assertEqual([f["sentence"] for f in res["flagged"]], ["No tracking."], html_case)
         d = Path(tempfile.mkdtemp(prefix="overbuilt-spa-"))
         MADE.append(d)
         (d / "spa.html").write_text(spa)

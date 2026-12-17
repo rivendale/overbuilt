@@ -66,7 +66,8 @@ _HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)(?:\s|>|/)")
 
 
 def visible_text(source: str) -> str:
-    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)(?:\s|>|/).*?</\1\s*>", " ", source)
+    s = re.sub(r"(?is)<(?:script|style|noscript|svg|template|head)(?:\s[^>]*)?/>", " ", source)
+    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)(?:\s|>).*?</\1\s*>", " ", s)
     s = re.sub(r"(?is)<!--.*?-->", " ", s)
     if _BLOCK_TAG.search(s):
         s = re.sub(r"[\r\n]+", " ", s)
