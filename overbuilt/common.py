@@ -12,7 +12,6 @@ from pathlib import Path
 DEFAULTS = {
     "test_globs": [
         "test/*", "tests/*", "*/test/*", "*/tests/*", "*/__tests__/*", "e2e/*", "*/e2e/*",
-        "tests/fixtures/*", "*/tests/fixtures/*", "test/fixtures/*", "*/test/fixtures/*",
         "test_*.py", "*/test_*.py", "*_test.*", "*.test.*", "*.spec.*", "*_spec.*",
     ],
     "ignore_globs": [
@@ -150,7 +149,7 @@ def _shape(key: str) -> str:
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"
 
 
-_E2E_BASENAME_GLOBS = ("e2e-*.sh", "e2e-*.mjs", "e2e-*.cjs", "e2e-*.js", "e2e-*.ts", "e2e-*.py")
+_E2E_BASENAME_GLOBS = ("e2e-*.sh", "e2e-*.bash", "e2e-*.mjs", "e2e-*.cjs")
 
 
 def _match(path: str, globs: list[str]) -> bool:

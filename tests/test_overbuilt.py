@@ -682,13 +682,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
 
-    def test_default_globs_classify_checksums_e2e_and_fixtures(self):
-        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.js"):
+    def test_default_globs_classify_checksums_and_e2e_scripts(self):
+        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.mjs"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "ignored", p)
-        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-api.py",
-                  "tests/fixtures/seed.json", "apps/api/tests/fixtures/user.json"):
+        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-run.bash",
+                  "scripts/e2e-check.cjs"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "test", p)
-        for p in ("e2e-service/main.py", "src/fixtures/routes.ts"):
+        for p in ("e2e-service/main.py", "src/e2e-encryption.ts", "src/fixtures/routes.ts"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "code", p)
         # Existing user slash-free globs keep matching across directories (never narrowed)
         self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
