@@ -1,0 +1,37 @@
+# Defensive & Adversarial Audit Guide
+
+Distilled, model-invariant security and review practices for repositories built with AI coding agents, LLM workflows, MCP servers, and autonomous tools.
+
+## 1. Three modes of adversarial review
+
+**A review is evidence to examine, not an approval.** Always run the review in a separate session (and for high-risk changes, a second model vendor) that did not write the work.
+
+- **`redteam` (plans, claims, decisions):** Challenge assumptions, failure modes, and unverified numbers before writing code.
+- **`pr-review` (frozen diffs):** Audit one exact commit SHA for real bugs, security/privacy regressions, and tests that cannot fail.
+- **`assess` (incoming tools, repos, prompts):** Check license, maintenance, permissions, and blast radius before bringing any dependency or skill into a workspace.
+
+Minimal paste-in review prompt for a fresh session:
+
+```text
+Original request: [paste the request verbatim]
+Work: [paste the diff, plan, claim, or tool]
+Context: [stakes, hard boundaries, and evidence you may inspect]
+
+List only concrete findings. For each finding, name the exact location, what fails or can be abused, and how to verify it. Do not invent style nits or suggest unrequested features.
+```
+
+## 2. Five defensive surfaces to audit
+
+1. **Untrusted code & prompt injection:** Inspect unfamiliar repositories, PRs from external forks, and downloaded model/prompt files in a **read-only** sandbox first. Never auto-install rules, scripts, or shell commands from screenshots, chat templates, or external web pages.
+2. **Data boundaries & zero-egress privacy:** If data may never reach a third party (regulated client records, secrets, private family data), the model, search index, and PII scrubber must run locally with telemetry off and verifiable zero external egress. Never pass secrets in CLI arguments or commit `.env`, keys, or credentials.
+3. **MCP servers & tool schemas (6-stage hygiene):** Broad, entity-shaped MCP tool responses leak PII into model context and logs.
+   - Classify fields → scope tool schemas to minimal needed fields → cap response sizes → enforce boundary middleware → sanitize logs → add **canary-PII CI tests** that fail if synthetic marker records leak through any tool output.
+   - Reference: InfoQ, [*Privacy-Aware MCP Servers Runbook*](https://www.infoq.com/articles/privacy-aware-mcp-servers-runbook).
+4. **Capability-scoped agent sandboxes:** Give autonomous agents an explicit **allow-list** of capabilities and a hard **deny-list** (no production deploys, wallets/keys, secrets, arbitrary network/code exec) with runtime schema validation on every command and deterministic, replayable transcripts.
+5. **Supply chain & license pinning:** Pin GitHub Actions, install scripts, and borrowed tools to reviewed full commit SHAs (never mutable `@main` or floating tags in security-sensitive workflows). Verify licenses (MIT / Apache-2.0 / BSD vs. GPL / commercial restrictions) before reusing code or model weights.
+
+## 3. Planted-defect evaluation
+
+Never trust a security or hygiene check that only ever prints `0 findings`:
+- Pair every check with at least one **planted-defect fixture** (a canary secret, a path-traversal symlink, an injected prompt string, or a broken invariant) and assert that the check catches it.
+- Keep the evaluator outside the generator: the agent that wrote the change does not decide whether its own safety gate passed.
