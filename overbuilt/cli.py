@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, break_check, process_check, rules_check, tests_check, words_check
+from . import __version__, break_check, old_check, process_check, rules_check, tests_check, words_check
 from .common import Fail, load_config, repo_root, safe_text
 
 
@@ -31,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("command", nargs=argparse.REMAINDER, help="-- then the test command")
 
+    o = sub.add_parser("old", parents=[common], help="do the tests this change touched fail on the old code?")
+    o.add_argument("--base", default="main")
+    o.add_argument("command", nargs=argparse.REMAINDER,
+                   help="-- then the test command; a {tests} argument becomes the changed test files")
+
     p = sub.add_parser("process", parents=[common], help="review weight on one pull request (needs gh)")
     p.add_argument("pr", help="pull request number or URL")
     p.add_argument("--repo", help="owner/name, if not the current repository")
@@ -44,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
 
     a = ap.parse_args(argv)
     try:
-        cfg = load_config(repo_root() if a.cmd in ("tests", "break", "rules") else ".")
+        cfg = load_config(repo_root() if a.cmd in ("tests", "break", "old", "rules") else ".")
         flagged = False
         if a.cmd == "tests":
             r = tests_check.run(a.base, cfg)
@@ -54,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
             r = break_check.run(a.base, cmd, cfg, samples=a.samples, seed=a.seed)
             text = break_check.render(r)
             flagged = (r["unnoticed"] + r["timeout"] + r["unclear"]) > 0 or not r["results"]
+        elif a.cmd == "old":
+            cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+            r = old_check.run(a.base, cmd, cfg)
+            text, flagged = old_check.render(r), old_check.flagged(r)
         elif a.cmd == "process":
             r = process_check.run(a.pr, a.repo, cfg)
             text, flagged = process_check.render(r), bool(r["flags"])

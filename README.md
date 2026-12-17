@@ -10,6 +10,7 @@ looks responsible. Together they slow every later change and bury what matters.
 |---|---|
 | `overbuilt tests` | How much test did this change add for how much code, which tests are new, and which look padded or mock-heavy? |
 | `overbuilt break` | If the changed code were wrong, would any test notice? |
+| `overbuilt old` | Do the tests this change touched fail on the code as it was before? |
 | `overbuilt process` | How much review did this pull request carry for what it changed? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
@@ -51,6 +52,22 @@ worktree and leaves your files alone. "unnoticed" means the tests stayed green w
 real catch from a build error. Only exit code 1 counts as "a test failed", which is what pytest, unittest,
 Jest, Vitest, `go test` and RSpec use. Any other exit is "unclear": a crash, a signal, a runner error. If
 your runner uses another code (`cargo test` uses 101), list it in `break_fail_codes`.
+
+```sh
+overbuilt old --base main -- pytest -q {tests}
+```
+```
+old: put 1 changed test file on the code as it was before this change and ran the test command: tests/test_shop.py
+  ! unnoticed the tests pass on the old code too: what do they show about this change?
+```
+
+`old` asks the opposite question to `break`: do the tests this change added or edited fail without the
+change? It takes the commit the change started from, puts only the changed test files on top of it in a
+temporary worktree, and runs your test command there. "noticed" means the command failed there, which is
+what you want; read what the tests said, because a missing import is a failure too. `{tests}` becomes the
+changed test files; leave it out and the whole command runs as written. The command is run twice in all: first on
+the change itself, where it has to pass, then on the old code, each within `break_timeout`. It skips,
+saying why, when the change touches no test file or no code file.
 
 ```sh
 overbuilt process 482
@@ -125,6 +142,7 @@ excess is; the defaults are a starting point.
 |---|---|---|
 | Test bloat | `MrZoyo/deslop-GPT`, smell linters | Lists up to ten newly detected test names for `keep / run-once / discard` triage alongside ratio, duplicate-name, config-only, and mock-heavy flags. |
 | Mutation / break | `Stryker`, `mutmut`, `cargo-mutants`, `cribro` | Language-agnostic, zero-dependency diff sample in a throwaway worktree—checks whether existing tests notice, without pushing you to write more. |
+| Tests that prove nothing | Reading the diff | `old` runs the changed test files against the code before the change, with your own test command: no mutation engine. |
 | Review process | `gh-metrics`, `Danger.js`, PR size labelers | Measures review notes and word volume *per changed line* (and subsequent commits after the first note) to expose red tape on tiny changes. |
 | Visitor copy | `Vale`, `write-good`, `proselint` | Checks whether a sentence belongs on a public page at all (draft notes, QA narration, self-descriptions, stacked disclaimers). |
 | Agent rules | Manual line counts | Tracks `AGENTS.md` / `CLAUDE.md` / `.cursorrules` length alongside PR checks. |
@@ -136,7 +154,7 @@ Optional `.overbuilt.toml` at the repository root (for `words` and `process`, in
 ```toml
 test_ratio_budget = 1.0              # test lines per code line before `tests` flags a change
 break_samples = 5                    # lines `break` flips per run
-break_timeout = 300                  # seconds allowed per test run
+break_timeout = 300                  # seconds allowed per test run (`break` and `old`)
 break_fail_codes = [1]               # exit codes that mean "a test failed"; [] accepts any from 1 to 125
 review_words_per_changed_line = 10   # before `process` flags a pull request
 agent_rule_line_budget = 100         # lines per agent instruction file before `rules` flags it
@@ -160,6 +178,12 @@ gives the reasoning and sources behind each rule.
   not show the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed
   dependencies have to be reachable from there. All flips share one checkout: a test run that leaves
   files behind can affect the next.
+- `old` runs the command once on the old code, so it answers for the changed test files together, not test by test: one
+  test that needs the change hides ten that do not. Test helpers and fixtures that are not test files by
+  `test_globs` stay as they were in the old code. A renamed test file leaves its old copy in place. A test
+  file that is a link, or whose place in the old code is a folder or under a link, is listed and not copied.
+  Links the repository tracks are real in both checkouts, as in any checkout, and your test command can
+  follow them; if either commit tracks a link that leads out of the repository, `old` skips and says so.
 - `process` sees only the comments and review summaries on the pull request, and counts the author's too.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
