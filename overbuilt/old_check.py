@@ -19,51 +19,101 @@ from .common import NO_HOOKS, Fail, changed_files, clean_env, git, git_bytes, ki
 
 PLACE = "{tests}"
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# Single-line patterns matched against stripped lines (no re.M, no ^\s* backtracking across newlines).
-_TEST_BODY_FAILED = re.compile(
-    r"^(?:FAIL:\s|ERROR:\s+test|FAILED\s+\(|FAILED\s+\S+::|---\s+FAIL:|"
-    r"test\s+\S+\s+\.\.\.\s+FAILED\b|test result:\s+FAILED\b|"
-    r"Tests:\s+.*\b[1-9]\d*\s+failed\b|=+\s+[1-9]\d*\s+failed\b)"
+# Single-quantifier linear patterns only (no adjacent unbounded quantifiers anywhere).
+_NONZERO_FAILED_RE = re.compile(r"\b[1-9]\d* failed\b")
+_ERRORS_IN_RE = re.compile(r"^\d+ errors? in ")
+_RUST_ERR_CODE_RE = re.compile(r"^error\[E\d+\]:")
+_TS_ERR_CODE_RE = re.compile(r"\bTS\d{4}:")
+_GENERIC_ERR_WORD_RE = re.compile(r"\b(?:fail(?:ed|ure)?|error|exception)\b", re.I)
+
+_CRASH_MARKERS = (
+    "keyboardinterrupt", "sigkill", "sigsegv", "sigabrt", "sigbus",
+    "segmentation fault", "core dumped", "out of memory",
+    "process didn't exit successfully", "killed", "panicked",
+    "signal:", " signal ",
 )
-_PYTEST_COLLECT_HDR = re.compile(r"^(?:_+\s+)?ERROR collecting\s+")
-_PYTEST_INTERRUPTED = re.compile(r"^(?:!+\s+)?Interrupted:\s+\d+\s+errors?\s+during\s+collection\b")
-_PYTEST_ERR_SUMMARY = re.compile(r"^=+\s+\d+\s+errors?\s+in\s+")
-_CARGO_COMPILE_SUMMARY = re.compile(r"^error:\s+could not compile\b")
-_GO_BUILD_SUMMARY = re.compile(r"^FAIL\s+\S+\s+\[(?:build|setup) failed\]$")
-_UNITTEST_LOAD_ERR = re.compile(r"^(?:Failed to import test module:|ERROR:\s+\S+\s+\(unittest\.loader\._FailedTest\b)")
-_JS_SUITE_ERR = re.compile(
-    r"^(?:Test suite failed to run\b|FAIL\s+\S+)"
+_JS_IMPORT_MARKERS = (
+    "Cannot find module", "Cannot find package", "Cannot resolve dependency",
+    "ERR_MODULE_NOT_FOUND", "Failed to resolve import",
 )
-_JS_IMPORT_ERR = re.compile(
-    r"(?:Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
-    r"Failed to resolve import\b|\bTS\d{4}:)"
+_PY_PRE_PREFIXES = ("ModuleNotFoundError:", "ImportError:", "SyntaxError:", "IndentationError:")
+_FAIL_PREFIXES = (
+    "FAILED", "FAIL:", "FAIL ", "FAIL\t", "ERROR:", "E ", "● ",
+    "AssertionError", "ModuleNotFoundError", "ImportError", "SyntaxError",
+    "IndentationError", "--- FAIL:", "Failed to import test module:",
 )
-_PRE_DETAIL_RE = re.compile(
-    r"^(?:(?:E[ \t]+)?(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError):|"
-    r"(?:_+[ \t]+)?ERROR collecting\s+|(?:!+[ \t]+)?Interrupted:\s+\d+\s+errors?\s+during\s+collection\b|"
-    r"Failed to import test module:|error\[E\d+\]:|error:\s+could not compile\b|"
-    r"FAIL\s+\S+\s+\[(?:build|setup) failed\]$)|"
-    r"(?:Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
-    r"Failed to resolve import\b|Test suite failed to run\b|\bTS\d{4}:)"
-)
-_FAIL_LINE_RE = re.compile(
-    r"^(?:FAILED|FAIL[:\s]|ERROR:|E[ \t]+|●[ \t]+|AssertionError|ModuleNotFoundError|"
-    r"ImportError|SyntaxError|IndentationError|---\s+FAIL:|error\[E\d+\]:|"
-    r"Failed to import test module:|(?:_+[ \t]+)?ERROR collecting\s+)|"
-    r"(?:Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
-    r"Failed to resolve import\b|Test suite failed to run\b|"
-    r"\bAssertionError:|\bexpect\s*\(|\bpanicked at\b|\bTS\d{4}:)"
-)
+
+
+def _has_crash_evidence(lines: list[str]) -> bool:
+    """RULE 1: any crash or interruption evidence vetoes promoting an unclear exit to quiet."""
+    for s in lines:
+        low = s.lower()
+        if any(m in low for m in _CRASH_MARKERS):
+            return True
+        if "interrupted" in low and "during collection" not in low:
+            return True
+    return False
+
+
+def _is_pytest_collect_hdr(s: str) -> bool:
+    return s.lstrip("_ ").startswith("ERROR collecting ")
+
+
+def _is_pytest_interrupted(s: str) -> bool:
+    return s.lstrip("! ").startswith("Interrupted:") and "during collection" in s
+
+
+def _is_pytest_err_summary(s: str) -> bool:
+    return s.startswith("=") and bool(_ERRORS_IN_RE.match(s.lstrip("= ")))
+
+
+def _is_go_build_summary(s: str) -> bool:
+    if not (s.startswith("FAIL ") or s.startswith("FAIL\t")):
+        return False
+    return (s.endswith("[build failed]") or s.endswith("[setup failed]")) and len(s.split()) >= 3
+
+
+def _is_js_import_line(s: str) -> bool:
+    return any(m in s for m in _JS_IMPORT_MARKERS) or bool(_TS_ERR_CODE_RE.search(s))
+
+
+def _is_pre_detail_line(s: str) -> bool:
+    trimmed_e = s[2:].lstrip(" \t") if s.startswith("E ") else s
+    return (
+        trimmed_e.startswith(_PY_PRE_PREFIXES)
+        or _is_pytest_collect_hdr(s)
+        or _is_pytest_interrupted(s)
+        or s.startswith("Failed to import test module:")
+        or s.startswith("error: could not compile")
+        or bool(_RUST_ERR_CODE_RE.match(s))
+        or _is_go_build_summary(s)
+        or s.startswith("Test suite failed to run")
+        or _is_js_import_line(s)
+    )
+
+
+def _is_fail_detail_line(s: str) -> bool:
+    return (
+        s.startswith(_FAIL_PREFIXES)
+        or _is_pytest_collect_hdr(s)
+        or bool(_RUST_ERR_CODE_RE.match(s))
+        or _is_go_build_summary(s)
+        or s.startswith("Test suite failed to run")
+        or _is_js_import_line(s)
+        or "AssertionError:" in s
+        or "expect(" in s
+        or "panicked at" in s
+    )
 
 
 def _first_failing_line(lines: list[str], fallback: str, prefer_pre: bool = False) -> str:
-    rx = _PRE_DETAIL_RE if prefer_pre else _FAIL_LINE_RE
+    pred = _is_pre_detail_line if prefer_pre else _is_fail_detail_line
     for s in lines:
-        if rx.search(s):
+        if pred(s):
             return s[:160]
     if not prefer_pre:
         for s in lines:
-            if re.search(r"\b(?:fail(?:ed|ure)?|error|exception)\b", s, re.I):
+            if _GENERIC_ERR_WORD_RE.search(s):
                 return s[:160]
     return fallback
 
@@ -73,31 +123,49 @@ def _is_body_fail_line(s: str, is_unittest_load: bool) -> bool:
         return False
     if s.startswith("FAILED ("):
         return (not is_unittest_load) or ("failures=" in s)
-    return bool(_TEST_BODY_FAILED.search(s))
+    if s.startswith("FAIL: ") or s.startswith("--- FAIL:") or s.startswith("● "):
+        return True
+    if s.startswith("ERROR: ") and " (" in s:
+        return True
+    if s.startswith("FAILED "):
+        parts = s.split(None, 2)
+        if len(parts) >= 2 and "::" in parts[1]:
+            return True
+    if s.startswith("test ") and " ... FAILED" in s:
+        return True
+    if s.startswith("test result: FAILED"):
+        return True
+    if s.startswith("Tests:") and _NONZERO_FAILED_RE.search(s[6:]):
+        return True
+    if s.startswith("=") and _NONZERO_FAILED_RE.search(s.lstrip("= ")):
+        return True
+    return False
 
 
 def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tuple[str, str]:
     clean = _ANSI.sub("", raw)
     lines = [s for ln in clean.splitlines() if (s := ln.strip())]
     is_unittest_load = code == 1 and any(
-        _UNITTEST_LOAD_ERR.search(s) or "unittest.loader._FailedTest" in s for s in lines
+        s.startswith("Failed to import test module:") or "unittest.loader._FailedTest" in s for s in lines
     )
     has_body_fail = any(_is_body_fail_line(s, is_unittest_load) for s in lines)
-    saw_pytest_hdr = any(_PYTEST_COLLECT_HDR.search(s) for s in lines)
+    saw_pytest_hdr = any(_is_pytest_collect_hdr(s) for s in lines)
     is_pytest_collect = code == 2 and (
-        any(_PYTEST_INTERRUPTED.search(s) for s in lines)
-        or (saw_pytest_hdr and any(_PYTEST_ERR_SUMMARY.search(s) for s in lines))
+        any(_is_pytest_interrupted(s) for s in lines)
+        or (saw_pytest_hdr and any(_is_pytest_err_summary(s) for s in lines))
     )
-    is_cargo_compile = code == 101 and any(_CARGO_COMPILE_SUMMARY.search(s) for s in lines)
-    is_go_build = code == 2 and any(_GO_BUILD_SUMMARY.search(s) for s in lines)
+    is_cargo_compile = code == 101 and any(s.startswith("error: could not compile") for s in lines)
+    is_go_build = code == 2 and any(_is_go_build_summary(s) for s in lines)
     if state == "unclear":
-        if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build):
+        if (not has_body_fail and not _has_crash_evidence(lines)
+                and (is_pytest_collect or is_cargo_compile or is_go_build)):
             return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
         return state, fallback
     if state == "fail":
-        is_js_load = code == 1 and any(_JS_SUITE_ERR.search(s) for s in lines) and any(
-            _JS_IMPORT_ERR.search(s) for s in lines
-        )
+        is_js_load = code == 1 and any(
+            s.startswith("Test suite failed to run") or s.startswith("FAIL ") or s.startswith("FAIL\t")
+            for s in lines
+        ) and any(_is_js_import_line(s) for s in lines)
         if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build or is_unittest_load or is_js_load):
             return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
         return "noticed", _first_failing_line(lines, fallback, prefer_pre=False)

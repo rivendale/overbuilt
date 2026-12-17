@@ -707,26 +707,36 @@ class Tests(unittest.TestCase):
         r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
         self.assertEqual(r2["outcome"], "noticed", r2)
         self.assertIn("FAIL:", r2["tests_said"])
-        # Runner marker classification (anchored summaries, body errors, strict exit-code guard, linear time)
+        # Runner marker classification (crash veto, anchored summaries, body errors, strict exit guard, linear time)
         for state, code, raw, want in (
             ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n", "depends-on-change"),
             ("unclear", 2, "WARNING: ERROR collecting metrics\nKeyboardInterrupt\n", "unclear"),
+            ("unclear", 2, "____ ERROR collecting test_x.py ____\n!!!! KeyboardInterrupt !!!!\n==== 1 error in 0.45s ====\n", "unclear"),
+            ("unclear", 101, "error: could not compile `app` (lib test)\nCaused by:\n  process didn't exit successfully: rustc (signal: 9, SIGKILL: kill)\n", "unclear"),
             ("fail", 1, "FAIL src/a.test.ts\nTest Suites: 1 failed, 1 total\nTests: 0 total\nCannot find package './new'\n", "depends-on-change"),
+            ("fail", 1, "FAIL a.test.js\n● lazy load\nCannot find module foo\n    at Object.<anonymous> (a.test.js:5:1)\n", "noticed"),
             ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nerror: could not compile `app`\n", "depends-on-change"),
             ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "depends-on-change"),
             ("unclear", 3, "ImportError: failed to load runner plugin\n", "unclear"),
             ("fail", 3, "ImportError: failed to load runner plugin\n", "noticed"),
             ("fail", 1, "Failed to load runner configuration\n", "noticed"),
-            ("fail", 1, "ERROR: test_lazy (tests.test_mod.T)\nImportError: boom\nRan 1 test in 0.001s\nFAILED (errors=1)\n", "noticed"),
+            ("fail", 1, "ERROR: test_bad (unittest.loader._FailedTest.test_bad)\nFailed to import test module: test_bad\nERROR: runTest (sample.T.runTest)\nValueError: boom\nFAILED (errors=2)\n", "noticed"),
             ("fail", 1, "FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\n=== 1 failed in 0.02s ===\n", "noticed"),
         ):
             got, _ = old_check._classify_old_failure(state, code, raw, "fallback")
             self.assertEqual(got, want, raw)
         import time
+        adversarial = "\n".join([
+            "Tests:" + " " * 50000 + "x",
+            "=" * 50000 + "x",
+            "_" * 50000 + "ERROR collecting",
+            "!" * 50000 + "Interrupted:",
+            "\n" * 100000 + "AssertionError: boom",
+        ])
         t0 = time.monotonic()
-        got_big, _ = old_check._classify_old_failure("fail", 1, "\n" * 100000 + "AssertionError: boom\n", "fallback")
+        got_big, _ = old_check._classify_old_failure("fail", 1, adversarial, "fallback")
         self.assertEqual(got_big, "noticed")
-        self.assertLess(time.monotonic() - t0, 0.5, "classification must stay linear on blank lines")
+        self.assertLess(time.monotonic() - t0, 0.5, "classification must stay linear on 50k-char adversarial lines")
 
 
 if __name__ == "__main__":
