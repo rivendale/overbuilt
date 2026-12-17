@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .common import Fail, added_lines, clean_env, git, kind, repo_root, safe_text
+from .common import NO_HOOKS, Fail, added_lines, clean_env, git, kind, repo_root, safe_text
 
 # (pattern, replacement). The first that matches a line is used.
 FLIPS = [
@@ -138,7 +138,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     tree = tmp / "tree"
     results = []
     try:
-        git(["worktree", "add", "--detach", str(tree), "HEAD"], cwd)
+        git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
         copy = Copy(tree)
         # Run from the same place inside the copy as the user stood in the repository.
         here = tree / Path(cwd).resolve().relative_to(root.resolve())

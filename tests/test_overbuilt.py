@@ -216,6 +216,15 @@ class Tests(unittest.TestCase):
                         f"'{sys.executable}' -c \"import runpy, sys; sys.path.insert(0, '.'); "
                         "runpy.run_path('tests/test_shop.py', run_name='__main__')\"\n")
         hook.chmod(0o755)
+        # The repository's own checkout hook must not run for the temporary worktrees, in old or in break.
+        ran = d / "checkout-hook-ran"
+        (d / ".git" / "hooks" / "post-checkout").write_text(f"#!/bin/sh\necho ran >> '{ran}'\n")
+        (d / ".git" / "hooks" / "post-checkout").chmod(0o755)
+        one = [sys.executable, "-c", "import runpy, sys; sys.path.insert(0, '.'); "
+               "runpy.run_path('tests/test_shop.py', run_name='__main__')"]
+        self.assertEqual(old_check.run("main", one, DEFAULTS, d)["outcome"], "noticed")
+        self.assertEqual(break_check.run("main", one, DEFAULTS, d)["noticed"], 1)
+        self.assertFalse(ran.exists(), "a post-checkout hook ran for a temporary worktree")
         (d / "shop.py").write_text(SHOP + "# edited\n")
         r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qam", "edit"],
                            cwd=d, capture_output=True, text=True)

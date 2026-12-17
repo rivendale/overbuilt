@@ -181,7 +181,7 @@ gives the reasoning and sources behind each rule.
 - `old` runs the command once on the old code, so it answers for the changed test files together, not test by test: one
   test that needs the change hides ten that do not. Test helpers and fixtures that are not test files by
   `test_globs` stay as they were in the old code. A renamed test file leaves its old copy in place. A test
-  file that is a link, or whose place in the old code is a folder or under a link, is listed and not copied.
+  file whose place in the old code is a folder is listed and not copied.
   Links the repository tracks are real in both checkouts, as in any checkout, and your test command can
   follow them. `old` skips and says so if the change added, removed or re-pointed any tracked link, or if a
   tracked link leads out of the repository.

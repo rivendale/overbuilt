@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from .break_check import Copy, _put, _run
-from .common import Fail, changed_files, clean_env, git, git_bytes, kind, merge_base, repo_root, safe_text
+from .common import NO_HOOKS, Fail, changed_files, clean_env, git, git_bytes, kind, merge_base, repo_root, safe_text
 
 PLACE = "{tests}"
 
@@ -116,8 +116,8 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
     new_tree, old_tree = trees
     timeout = int(cfg["break_timeout"])
     codes = list(cfg.get("break_fail_codes") or [])
-    git(["worktree", "add", "--detach", str(new_tree), "HEAD"], cwd)
-    git(["worktree", "add", "--detach", str(old_tree), mb], cwd)
+    git([*NO_HOOKS, "worktree", "add", "--detach", str(new_tree), "HEAD"], cwd)
+    git([*NO_HOOKS, "worktree", "add", "--detach", str(old_tree), mb], cwd)
     new, copy = Copy(new_tree), Copy(old_tree)
     # The changed tests were written for the folders and links of the change. If the old code
     # tracks different links, a path through one can end up anywhere, so nothing is run.

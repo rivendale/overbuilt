@@ -66,6 +66,10 @@ GIT_LOCAL = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAM
              "GIT_COMMON_DIR")
 
 
+# A checkout into a temporary worktree must not run the repository's post-checkout hook.
+NO_HOOKS = ("-c", "core.hooksPath=" + os.devnull)
+
+
 def clean_env(**extra: str) -> dict[str, str]:
     """The environment without git's repository-local variables (git rev-parse --local-env-vars)."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_LOCAL}
