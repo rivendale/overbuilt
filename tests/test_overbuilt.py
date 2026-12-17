@@ -598,28 +598,52 @@ class Tests(unittest.TestCase):
             ("<script/>var x = '<script>';</script><p>After self-closed script.</p>", ["After self-closed script."]),
             ("<svg><script/></svg><p>After svg script.</p>", ["After svg script."]),
             ("<math><script/></math><p>TODO</p>", ["TODO"]),
+            ("<math><mtext><![CDATA[>TODO]]></mtext></math>", [">TODO"]),
             ("<noscript><script></noscript><p>TODO</p>", ["TODO"]),
             ("<p>Hi</p><![CDATA[><p>TODO</p>", ["Hi", "TODO"]),
             ("x<y and TODO", ["x<y and TODO"]),
-            ("<p>Before.</p><div class='unclosed'", ["Before."]),
+            ("a <! and TODO", ["a <!", "and TODO"]),
+            ("<p>Hi</p><! TODO", ["Hi", "<!", "TODO"]),
+            ("<p>Hi</p><? TODO", ["Hi", "<?", "TODO"]),
+            ("<p>Hi</p>1 <", ["Hi", "1 <"]),
             ("<p>&lt;script&gt; literal &amp; safe.</p>", ["<script> literal & safe."]),
         ]
         for raw, want in cases:
             self.assertEqual(words_check.sentences(words_check.visible_text(raw)), want, raw)
+        # Plain prose with <! and HTML <title>&lt;script&gt;</title> stay checkable
+        plain_bang = words_check.check("a <! and TODO")
+        self.assertFalse(plain_bang["needs_browser"])
+        self.assertEqual(len(plain_bang["flagged"]), 1)
+        self.assertFalse(words_check.check("<title>&lt;script&gt;</title><p>Hi</p>")["needs_browser"])
+        # Unfinished tag/CDATA tails keep findings where visible and set needs_browser=True
+        tail_tag = words_check.check("<p>Hi</p>x<y and TODO")
+        self.assertTrue(tail_tag["needs_browser"] and len(tail_tag["flagged"]) == 1)
+        ta_self = words_check.check("<textarea/><!-- TODO -->")
+        self.assertTrue(ta_self["needs_browser"] and len(ta_self["flagged"]) == 1)
+        self.assertTrue(words_check.check("<p>Before.</p><div class='unclosed'")["needs_browser"])
+        self.assertTrue(words_check.check("<math><mtext><![CDATA[unclosed")["needs_browser"])
         # Oversized numeric charrefs in attributes and text must not raise ValueError
         for big in ('<a title="&#' + '1' * 4301 + ';">TODO</a>', '&#' + '1' * 4301 + '; TODO'):
             r = words_check.check(big)
             self.assertEqual(len(r["flagged"]), 1, big)
-        # Rule 1 (refuse at EOF) & Rule 2 (scripts at any depth + iframe/noframes skipped)
+        # Rule 1 (refuse at EOF) & Rule 2 (scripts at any depth, including text-mode title, + iframe/noframes skipped)
         self.assertTrue(words_check.check('<svg><script href="x"/></svg>')["needs_browser"])
+        self.assertTrue(words_check.check("<svg><title><script src=x></script></title></svg>")["needs_browser"])
         self.assertTrue(words_check.check("<script src=x></script><iframe>" + "<img> " * 20 + "</iframe>")["needs_browser"])
         unclosed = words_check.check("<p>" + "word " * 25 + "TODO.</p><svg><path><p>prose</p>")
-        self.assertTrue(unclosed["needs_browser"])
-        self.assertEqual(len(unclosed["flagged"]), 1)
+        self.assertTrue(unclosed["needs_browser"] and len(unclosed["flagged"]) == 1)
         self.assertIn("TODO.", words_check.render("u.html", unclosed))
+        self.assertTrue(words_check.check("<p>" + "word " * 25 + "</p><textarea>unclosed")["needs_browser"])
         self.assertTrue(words_check.check("<script>TODO")["needs_browser"])
         self.assertTrue(words_check.check("<template/>TODO")["needs_browser"])
         self.assertTrue(words_check.check("<title/>TODO")["needs_browser"])
+        # Forced parser ValueError falls back to needs_browser=True without crashing
+        orig_feed = words_check._VisibleTextParser.feed
+        try:
+            words_check._VisibleTextParser.feed = lambda self, data: (_ for _ in ()).throw(ValueError("boom"))
+            self.assertTrue(words_check.check("<p>Safe.</p>")["needs_browser"])
+        finally:
+            words_check._VisibleTextParser.feed = orig_feed
         # Non-ASCII lookalike (<ſcript>) never folds to <script>; unclosed comments & deep unmatched tags stay linear
         folded = words_check.check("<ſcript>alert(1)</ſcript><p>Visible.</p>")
         self.assertFalse(folded["needs_browser"])

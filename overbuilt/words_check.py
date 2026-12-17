@@ -75,6 +75,8 @@ _BLOCK_TAGS = frozenset({
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
+_SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
+_UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
 _LONG_CHARREF = re.compile(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}))(;?)")
 
 
@@ -176,12 +178,17 @@ class _VisibleTextParser(HTMLParser):
             self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _SKIP_TAGS and tag != "svg" and not self._in_foreign():
-            # HTML5 ignores '/' on non-void HTML skipped elements outside foreign <svg>/<math>.
-            self.handle_starttag(tag, attrs)
-            if tag in _RAW_TEXT_TAGS or tag == "title":
+        if not self._in_foreign():
+            if tag in _SKIP_TAGS and tag != "svg":
+                # HTML5 ignores '/' on non-void HTML skipped elements outside foreign <svg>/<math>.
+                self.handle_starttag(tag, attrs)
+                if tag in _RAW_TEXT_TAGS or tag == "title":
+                    self.set_cdata_mode(tag)
+                return
+            if tag in ("textarea", "xmp"):
+                self.handle_starttag(tag, attrs)
                 self.set_cdata_mode(tag)
-            return
+                return
         self.saw_markup = True
         if tag not in _HEAD_TAGS:
             self._close_implicit_head()
@@ -209,8 +216,11 @@ class _VisibleTextParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.skip_stack == ["head"] and data.strip():
             self._close_implicit_head()
-        if not self.skip_stack:
-            self.parts.append((False, data))
+        if self.skip_stack:
+            if (self._in_foreign() or self.cdata_elem != "title") and _SCRIPT_IN_DATA.search(data):
+                self.saw_script = True
+            return
+        self.parts.append((False, data))
 
     def handle_comment(self, data: str) -> None:
         self.saw_markup = True
@@ -220,9 +230,21 @@ class _VisibleTextParser(HTMLParser):
     def handle_decl(self, decl: str) -> None:
         self.saw_markup = True
 
+    def unknown_decl(self, data: str) -> None:
+        self.saw_markup = True
+        if self._in_foreign() and data[:6].upper() == "CDATA[":
+            self.handle_data(data[6:])
+
     def parse_html_declaration(self, i: int) -> int:
-        # Outside foreign <svg>/<math>, HTML5 treats <![CDATA[ as a bogus comment ending at '>'.
-        if not self._in_foreign() and self.rawdata[i:i + 9].upper() == "<![CDATA[":
+        if self.rawdata[i:i + 9].upper() == "<![CDATA[":
+            if self._in_foreign():
+                # Inside foreign <svg>/<math>, <![CDATA[...]]> is character data.
+                end = self.rawdata.find("]]>", i + 9)
+                if end < 0:
+                    return -1
+                self.unknown_decl(self.rawdata[i + 3:end])
+                return end + 3
+            # Outside foreign <svg>/<math>, HTML5 treats <![CDATA[ as a bogus comment ending at '>'.
             gt = self.rawdata.find(">", i + 2)
             if gt < 0:
                 return -1
@@ -248,19 +270,33 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
     safe = _safe_charrefs(source)
     parser = _VisibleTextParser()
     parse_failed = False
+    tail = ""
+    had_markup_before_close = False
     try:
         parser.feed(safe)
+        tail = parser.rawdata
+        had_markup_before_close = parser.saw_markup
         parser.close()
     except ValueError:
         parse_failed = True
-    incomplete = parse_failed or bool(parser.skip_stack) or (parser.cdata_elem is not None)
-    if not parser.saw_markup and not parse_failed:
+    unfinished_markup = len(tail) > 1 and tail.startswith("<") and not tail.startswith("<!--")
+    if not parse_failed and (not parser.saw_markup or (not had_markup_before_close and unfinished_markup)):
         try:
             plain = html.unescape(safe)
         except ValueError:
             plain = safe
+            parse_failed = True
+        return re.sub(r"[ \t\r\f\v]+", " ", plain), False, False, parse_failed
+    incomplete = parse_failed or bool(parser.skip_stack) or (parser.cdata_elem is not None)
+    if unfinished_markup:
+        if _UNFINISHED_TAG_OR_CDATA.match(tail):
             incomplete = True
-        return re.sub(r"[ \t\r\f\v]+", " ", plain), False, False, incomplete
+        if not parser.skip_stack and parser.cdata_elem is None and tail[:9].upper() != "<![CDATA[":
+            try:
+                parser.parts.append((False, html.unescape(tail)))
+            except ValueError:
+                parser.parts.append((False, tail))
+                incomplete = True
     if parser.has_block:
         text = "".join(s if is_blk else re.sub(r"[\r\n]+", " ", s) for is_blk, s in parser.parts)
     else:
@@ -269,6 +305,7 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
 
 
 def visible_text(source: str) -> str:
+    """Return the visitor-visible text of an HTML page or plain-text document."""
     return _extract(source)[0]
 
 
