@@ -61,20 +61,21 @@ JUDGE_PROMPT = (
 
 
 _BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
-_INLINE_FMT = re.compile(r"</?(?:em|strong|b|i|u|code|small|mark|abbr|cite|q|sub|sup)\b[^>]*>", re.I)
-_TITLE = re.compile(r"(?:^|[\s(\[\"'])(?:mr|mrs|ms|dr|prof|sr|jr|st)\.$", re.I)
+_HTML_BLOCK = re.compile(r"</?(?:p|div|li|h[1-6]|tr|section|article|header|footer|nav|button|td|th|html|body)\b[^>]*>", re.I)
+_PRE_SPLIT = re.compile(r"(?is)(<pre\b[^>]*>.*?</pre>)")
+_SOFT_NL = re.compile(r"(?<=[^>\s])[ \t]*\r?\n[ \t]*(?=\S)|(?<=\S)[ \t]*\r?\n[ \t]*(?=[^<\s])")
 _ABBREV = re.compile(r"(?:^|[\s(\[\"'])(?:e\.g|i\.e|vs|etc|no|fig|vol|inc|ltd|corp|u\.s|u\.k|[a-z])\.$", re.I)
 
 
 def visible_text(source: str) -> str:
     s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", source)
     s = re.sub(r"(?is)<!--.*?-->", " ", s)
-    if _BLOCK_TAG.search(s):
-        # Strip inline formatting tags first so soft-wrapped prose like <p>Zero\n<em>trackers</em></p> stays whole,
-        # while line breaks between block/UI tags like <a>Home</a>\n<span>TODO</span> remain separate lines.
-        s = _INLINE_FMT.sub(" ", s)
-        s = re.sub(r"(?<=[^>\s])[ \t]*\r?\n[ \t]*(?=[^<\s])", " ", s)
-        s = _BLOCK_TAG.sub(" \n ", s)
+    has_html = bool(_HTML_BLOCK.search(s))
+    s = _BLOCK_TAG.sub("\n", s)
+    if has_html:
+        # Join soft-wrapped prose lines inside HTML while preserving blank lines, <pre>, and >\n< tag breaks.
+        chunks = _PRE_SPLIT.split(s)
+        s = "".join(c if i % 2 else _SOFT_NL.sub(" ", c) for i, c in enumerate(chunks))
     s = html.unescape(re.sub(r"<[^>]+>", " ", s))
     return re.sub(r"[ \t\r\f\v]+", " ", s)
 
@@ -85,7 +86,7 @@ def sentences(text: str) -> list[str]:
         raw = [p.strip() for p in re.split(r"(?<=[.!?])\s+(?=[A-Za-z0-9\"'])", block.strip()) if p.strip()]
         cur: list[str] = []
         for p in raw:
-            if cur and (_TITLE.search(cur[-1]) or (p[0].islower() and _ABBREV.search(cur[-1]))):
+            if cur and p[0].islower() and _ABBREV.search(cur[-1]):
                 cur.append(p)
             else:
                 if cur:

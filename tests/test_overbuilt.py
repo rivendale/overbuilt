@@ -538,8 +538,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(words_check.sentences(words_check.visible_text(abbr)),
                          ["See e.g. this note.", "Use i.e. plain copy, vs. jargon in U.S. law.",
                           "We serve the U.S.", "Welcome to our site."])
-        self.assertEqual([f["sentence"] for f in words_check.check("<p>Zero\n<em>trackers</em>.</p>")["flagged"]],
-                         ["Zero trackers ."])
+        self.assertEqual([f["sentence"] for f in words_check.check("<p>Zero\n<span>trackers</span></p>")["flagged"]],
+                         ["Zero trackers"])
+        self.assertEqual([f["sentence"] for f in words_check.check("<p>Welcome to\n<a>our site</a></p>")["flagged"]],
+                         ["Welcome to our site"])
+        st_case = words_check.check("<p>Visit 10 Main St. TODO: fix directions.</p>", never_flag=["10 Main St"])
+        self.assertEqual([f["sentence"] for f in st_case["flagged"]], ["TODO: fix directions."])
+        self.assertEqual(st_case["skipped"], 1)
+        self.assertEqual(words_check.sentences(words_check.visible_text("<p>a</p><pre>one\ntwo</pre>")),
+                         ["a", "one", "two"])
 
 
 if __name__ == "__main__":
