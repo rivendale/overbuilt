@@ -60,10 +60,15 @@ JUDGE_PROMPT = (
 )
 
 
+_BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
+
+
 def visible_text(source: str) -> str:
     s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", source)
     s = re.sub(r"(?is)<!--.*?-->", " ", s)
-    s = re.sub(r"(?i)</?(p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", " \n ", s)
+    if _BLOCK_TAG.search(s):
+        s = re.sub(r"[\r\n]+", " ", s)
+        s = _BLOCK_TAG.sub(" \n ", s)
     s = html.unescape(re.sub(r"<[^>]+>", " ", s))
     return re.sub(r"[ \t\r\f\v]+", " ", s)
 
@@ -71,7 +76,7 @@ def visible_text(source: str) -> str:
 def sentences(text: str) -> list[str]:
     parts = []
     for block in text.split("\n"):
-        parts += re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])", block.strip())
+        parts += re.split(r"(?<=[.!?])\s+(?=[A-Za-z0-9\"'])", block.strip())
     return [p.strip() for p in parts if p.strip()]
 
 
@@ -130,11 +135,23 @@ def read(target: str, local_only: bool = False, root: str | Path = ".") -> str:
         raise Fail(f"could not read {target}: {e}") from None
 
 
-def check(source: str) -> dict:
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def check(source: str, never_flag: list[str] | None = None) -> dict:
     text = visible_text(source)
     sents = sentences(text)
+    keep = [_norm(p) for p in (never_flag or []) if isinstance(p, str) and sum(ch.isalnum() for ch in p) >= 3]
     found = []
+    judge_sents = []
+    skipped = 0
     for s in sents:
+        norm_s = _norm(s)
+        if keep and any(p in norm_s for p in keep):
+            skipped += 1
+            continue
+        judge_sents.append(s)
         for k, rxs in COMPILED.items():
             if any(rx.search(s) for rx in rxs):
                 found.append({"kind": k, "sentence": s})
@@ -142,7 +159,8 @@ def check(source: str) -> dict:
     total = sum(len(s.split()) for s in sents)
     flagged = sum(len(f["sentence"].split()) for f in found)
     return {"words": total, "sentences": len(sents), "flagged": found, "flagged_words": flagged,
-            "share": flagged / total if total else 0.0, "text": text}
+            "skipped": skipped, "share": flagged / total if total else 0.0,
+            "text": "\n".join(judge_sents) if skipped else text}
 
 
 def judge(text: str, command: str) -> str:
@@ -163,8 +181,9 @@ def judge(text: str, command: str) -> str:
 
 
 def render(target: str, r: dict, judged: str | None = None) -> str:
+    skipped = f"; {r['skipped']} skipped by never-flag" if r.get("skipped") else ""
     out = [f"words: {safe_text(target)}: {r['words']} visible words; {len(r['flagged'])} sentences a visitor did not need "
-           f"({r['share']:.0%} of the words)"]
+           f"({r['share']:.0%} of the words){skipped}"]
     for f in r["flagged"]:
         shown = f["sentence"] if len(f["sentence"]) <= 220 else f["sentence"][:217] + "..."
         out.append(f"  ! {f['kind']}: {safe_text(shown)}")

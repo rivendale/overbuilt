@@ -247,7 +247,9 @@ class Tests(unittest.TestCase):
     def test_settings_that_would_switch_a_check_off_are_refused(self):
         d = Path(tempfile.mkdtemp(prefix="overbuilt-test-"))
         MADE.append(d)
-        for bad in ("break_samples = 0", "test_ratio_budget = nan", "break_timeout = 1.5", "no_such_key = 1"):
+        for bad in ("break_samples = 0", "test_ratio_budget = nan", "break_timeout = 1.5", "no_such_key = 1",
+                    'words_never_flag = [""]', 'words_never_flag = ["   "]', 'words_never_flag = ["."]',
+                    'words_never_flag = ["\\u0000"]', 'words_never_flag = ["\\u200b"]', 'words_never_flag = [123]'):
             (d / ".overbuilt.toml").write_text(bad + "\n")
             with self.assertRaises(Fail, msg=bad):
                 load_config(d)
@@ -498,6 +500,35 @@ class Tests(unittest.TestCase):
         self.assertNotIn("Traceback", buf.getvalue())
         self.assertIn("RuntimeError", buf.getvalue())
         self.assertFalse(any(ln.lstrip().startswith("::") for ln in buf.getvalue().splitlines()), buf.getvalue())
+
+    def test_words_check_honours_never_flag_list_as_data(self):
+        import os
+        page = "<p>Not investment\nadvice. zero trackers.</p><p>Member FDIC. Welcome to our site.</p>"
+        both = words_check.check(page)
+        self.assertEqual(len(both["flagged"]), 3, both["flagged"])
+        kept = words_check.check(page, never_flag=["not  investment   advice", "member fdic"])
+        self.assertEqual([f["sentence"] for f in kept["flagged"]], ["zero trackers.", "Welcome to our site."])
+        self.assertEqual(kept["skipped"], 2)
+        self.assertNotIn("Not investment", kept["text"])
+        self.assertIn("zero trackers.", kept["text"])
+        self.assertIn("2 skipped by never-flag", words_check.render("p.html", kept))
+        d = Path(tempfile.mkdtemp(prefix="overbuilt-neverflag-"))
+        MADE.append(d)
+        (d / "page.html").write_text(page)
+        (d / ".overbuilt.toml").write_text('words_never_flag = ["Not investment advice", "Member FDIC"]\n')
+        cli = subprocess.run([sys.executable, "-m", "overbuilt", "words", "--json", "page.html"],
+                             cwd=d, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                             capture_output=True, text=True)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        data = json.loads(cli.stdout)["page.html"]
+        self.assertEqual([f["sentence"] for f in data["flagged"]], ["zero trackers.", "Welcome to our site."])
+        self.assertEqual(data["skipped"], 2)
+        echo_cmd = f'{sys.executable} -c "import sys; print(sys.stdin.read())"'
+        judged = words_check.judge(kept["text"], echo_cmd)
+        self.assertNotIn("Not investment", judged)
+        self.assertIn("zero trackers.", judged)
+        plain_judge = words_check.judge(both["text"], echo_cmd)
+        self.assertIn("Not investment advice.", plain_judge)
 
 
 if __name__ == "__main__":

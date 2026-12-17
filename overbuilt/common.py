@@ -32,6 +32,7 @@ DEFAULTS = {
     "agent_rule_files": [
         "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md",
     ],
+    "words_never_flag": [],
 }
 
 
@@ -112,6 +113,11 @@ def load_config(root: str | Path = ".") -> dict:
             want = DEFAULTS[key]
             if key == "break_fail_codes":
                 ok = isinstance(value, list) and all(type(v) is int and 0 < v < 126 for v in value)
+            elif key == "words_never_flag":
+                ok = isinstance(value, list) and all(
+                    isinstance(v, str) and not _CTRL.search(v) and sum(ch.isalnum() for ch in v) >= 3
+                    for v in value
+                )
             elif isinstance(want, list):
                 ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
             elif isinstance(want, int):
@@ -134,6 +140,8 @@ def _shape(key: str) -> str:
     want = DEFAULTS[key]
     if key == "break_fail_codes":
         return "a list of exit codes from 1 to 125"
+    if key == "words_never_flag":
+        return "a list of phrases with at least 3 letters or digits and no control characters"
     if isinstance(want, list):
         return "a list of strings"
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"

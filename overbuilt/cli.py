@@ -72,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             r, parts = {}, []
             for target in a.targets:
-                one = words_check.check(words_check.read(target, local_only=a.local_only))
+                one = words_check.check(words_check.read(target, local_only=a.local_only),
+                                        never_flag=cfg["words_never_flag"])
                 judged = words_check.judge(one["text"], a.judge) if a.judge else None
                 del one["text"]
                 one["judge"] = judged

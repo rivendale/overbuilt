@@ -159,14 +159,16 @@ break_fail_codes = [1]               # exit codes that mean "a test failed"; [] 
 review_words_per_changed_line = 10   # before `process` flags a pull request
 agent_rule_line_budget = 100         # lines per agent instruction file before `rules` flags it
 agent_rule_files = ["AGENTS.md", "CLAUDE.md"] # root-relative files `rules` checks
+words_never_flag = ["not investment advice"]  # required phrases `words` never flags (case-insensitive substring)
 test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
 ```
 
 ## For your agents
 
 [AGENTS-SNIPPET.md](AGENTS-SNIPPET.md) is a short block to paste into `AGENTS.md`, `CLAUDE.md` or any
-agent instruction file. [PLAYBOOK.md](PLAYBOOK.md) is a one-page team guide, and [PRINCIPLES.md](PRINCIPLES.md)
-gives the reasoning and sources behind each rule.
+agent instruction file. [PLAYBOOK.md](PLAYBOOK.md) is a one-page team guide, [PRINCIPLES.md](PRINCIPLES.md)
+gives the reasoning and sources behind each rule, and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo
+measurements, structural red-tape causes, and traps.
 
 ## Limits
 
