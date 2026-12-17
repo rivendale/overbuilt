@@ -26,12 +26,18 @@ _RUST_ERR_CODE_RE = re.compile(r"^error\[E\d+\]:")
 _TS_ERR_CODE_RE = re.compile(r"\bTS\d{4}:")
 _GENERIC_ERR_WORD_RE = re.compile(r"\b(?:fail(?:ed|ure)?|error|exception)\b", re.I)
 
-_CRASH_MARKERS = (
-    "keyboardinterrupt", "sigkill", "sigsegv", "sigabrt", "sigbus",
-    "segmentation fault", "core dumped", "out of memory",
-    "process didn't exit successfully", "killed", "panicked",
-    "signal:", " signal ",
+_PYTEST_INT_RE = re.compile(r"^Interrupted: (?:1 error|(?:[2-9]\d*|1\d+) errors) during collection$")
+_CRASH_PHRASES = (
+    "keyboardinterrupt", "segmentation fault", "core dumped",
+    "out of memory", "process didn't exit successfully", "fatal error:",
 )
+_CRASH_SIGNAL_RE = re.compile(r"\b(?:SIGKILL|SIGSEGV|SIGABRT|SIGBUS|SIGTERM)\b")
+_CRASH_SIG_NUM_RE = re.compile(
+    r"\bsignal(?::\s*(?:\d+|killed|terminated|aborted|interrupt|segmentation|bus|illegal)\b|\s+\d+\b)",
+    re.I,
+)
+_CRASH_LINE_HEAD_RE = re.compile(r"^(?:Killed|Terminated|Aborted|Timeout)(?:$|[\s:(])")
+_CRASH_SOFT_WORD_RE = re.compile(r"\b(?:killed|terminated|aborted|panicked|interrupted)\b", re.I)
 _JS_IMPORT_MARKERS = (
     "Cannot find module", "Cannot find package", "Cannot resolve dependency",
     "ERR_MODULE_NOT_FOUND", "Failed to resolve import",
@@ -44,23 +50,29 @@ _FAIL_PREFIXES = (
 )
 
 
-def _has_crash_evidence(lines: list[str]) -> bool:
-    """RULE 1: any crash or interruption evidence vetoes promoting an unclear exit to quiet."""
-    for s in lines:
-        low = s.lower()
-        if any(m in low for m in _CRASH_MARKERS):
-            return True
-        if "interrupted" in low and "during collection" not in low:
-            return True
-    return False
-
-
 def _is_pytest_collect_hdr(s: str) -> bool:
     return s.lstrip("_ ").startswith("ERROR collecting ")
 
 
 def _is_pytest_interrupted(s: str) -> bool:
-    return s.lstrip("! ").startswith("Interrupted:") and "during collection" in s
+    return bool(_PYTEST_INT_RE.match(s.strip("! ")))
+
+
+def _crash_line(lines: list[str], has_body_fail: bool) -> str:
+    """RULE 1: any crash or interruption evidence vetoes every quiet outcome."""
+    for s in lines:
+        low = s.lower()
+        if (any(m in low for m in _CRASH_PHRASES)
+                or _CRASH_SIGNAL_RE.search(s)
+                or _CRASH_SIG_NUM_RE.search(s)
+                or _CRASH_LINE_HEAD_RE.match(s)
+                or s.strip("+ ") == "Timeout"
+                or "Failed: Timeout >" in s
+                or (s.lstrip("! ").startswith("Interrupted") and not _is_pytest_interrupted(s))):
+            return s[:160]
+        if not has_body_fail and _CRASH_SOFT_WORD_RE.search(s) and not _is_pytest_interrupted(s):
+            return s[:160]
+    return ""
 
 
 def _is_pytest_err_summary(s: str) -> bool:
@@ -88,6 +100,7 @@ def _is_pre_detail_line(s: str) -> bool:
         or bool(_RUST_ERR_CODE_RE.match(s))
         or _is_go_build_summary(s)
         or s.startswith("Test suite failed to run")
+        or s.startswith("● Test suite failed to run")
         or _is_js_import_line(s)
     )
 
@@ -123,7 +136,9 @@ def _is_body_fail_line(s: str, is_unittest_load: bool) -> bool:
         return False
     if s.startswith("FAILED ("):
         return (not is_unittest_load) or ("failures=" in s)
-    if s.startswith("FAIL: ") or s.startswith("--- FAIL:") or s.startswith("● "):
+    if s.startswith("FAIL: ") or s.startswith("--- FAIL:"):
+        return True
+    if s.startswith("● ") and not s.startswith("● Test suite failed to run"):
         return True
     if s.startswith("ERROR: ") and " (" in s:
         return True
@@ -149,6 +164,8 @@ def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tup
         s.startswith("Failed to import test module:") or "unittest.loader._FailedTest" in s for s in lines
     )
     has_body_fail = any(_is_body_fail_line(s, is_unittest_load) for s in lines)
+    if crash := _crash_line(lines, has_body_fail):
+        return "unclear", crash
     saw_pytest_hdr = any(_is_pytest_collect_hdr(s) for s in lines)
     is_pytest_collect = code == 2 and (
         any(_is_pytest_interrupted(s) for s in lines)
@@ -157,13 +174,13 @@ def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tup
     is_cargo_compile = code == 101 and any(s.startswith("error: could not compile") for s in lines)
     is_go_build = code == 2 and any(_is_go_build_summary(s) for s in lines)
     if state == "unclear":
-        if (not has_body_fail and not _has_crash_evidence(lines)
-                and (is_pytest_collect or is_cargo_compile or is_go_build)):
+        if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build):
             return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
         return state, fallback
     if state == "fail":
         is_js_load = code == 1 and any(
-            s.startswith("Test suite failed to run") or s.startswith("FAIL ") or s.startswith("FAIL\t")
+            s.startswith("Test suite failed to run") or s.startswith("● Test suite failed to run")
+            or s.startswith("FAIL ") or s.startswith("FAIL\t")
             for s in lines
         ) and any(_is_js_import_line(s) for s in lines)
         if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build or is_unittest_load or is_js_load):

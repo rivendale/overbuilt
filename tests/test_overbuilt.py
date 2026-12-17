@@ -682,6 +682,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
 
+    def test_default_globs_classify_checksums_and_e2e_scripts(self):
+        for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.mjs"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "ignored", p)
+        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-run.bash",
+                  "scripts/e2e-check.cjs"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "test", p)
+        for p in ("e2e-service/main.py", "src/e2e-encryption.ts", "src/fixtures/routes.ts"):
+            self.assertEqual(common.kind(p, common.DEFAULTS), "code", p)
+        # Existing user slash-free globs keep matching across directories (never narrowed)
+        self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
+
     def test_old_check_distinguishes_import_and_collection_failures_from_assertions(self):
         # Missing symbol import on old code -> depends-on-change (not flagged)
         d = repo(
@@ -707,13 +718,23 @@ class Tests(unittest.TestCase):
         r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
         self.assertEqual(r2["outcome"], "noticed", r2)
         self.assertIn("FAIL:", r2["tests_said"])
-        # Runner marker classification (crash veto, anchored summaries, body errors, strict exit guard, linear time)
+        # Runner marker classification (crash veto on all quiet paths, exact pytest count, Jest bullet, linear time)
         for state, code, raw, want in (
             ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n", "depends-on-change"),
+            ("unclear", 2, "____ ERROR collecting x.py ____\nInterrupted: user requested cancellation during collection\n", "unclear"),
+            ("unclear", 2, "Interrupted: 1 error during collection was interrupted by user\n", "unclear"),
             ("unclear", 2, "WARNING: ERROR collecting metrics\nKeyboardInterrupt\n", "unclear"),
             ("unclear", 2, "____ ERROR collecting test_x.py ____\n!!!! KeyboardInterrupt !!!!\n==== 1 error in 0.45s ====\n", "unclear"),
             ("unclear", 101, "error: could not compile `app` (lib test)\nCaused by:\n  process didn't exit successfully: rustc (signal: 9, SIGKILL: kill)\n", "unclear"),
+            ("fail", 1, "Segmentation fault (core dumped)\n", "unclear"),
+            ("fail", 1, "fatal error: runtime: out of memory\n", "unclear"),
+            ("fail", 1, "+++ Timeout +++\n", "unclear"),
+            ("fail", 1, "Failed: Timeout >1.0s\n", "unclear"),
+            ("fail", 1, "Aborted (core dumped)\n", "unclear"),
+            ("fail", 1, "Terminated by SIGTERM\n", "unclear"),
+            ("fail", 1, "--- FAIL: TestFoo (0.00s)\nsignal: killed\nFAIL\tpkg\t0.03s\n", "unclear"),
             ("fail", 1, "FAIL src/a.test.ts\nTest Suites: 1 failed, 1 total\nTests: 0 total\nCannot find package './new'\n", "depends-on-change"),
+            ("fail", 1, "FAIL a.test.js\n● Test suite failed to run\nCannot find module './new'\n", "depends-on-change"),
             ("fail", 1, "FAIL a.test.js\n● lazy load\nCannot find module foo\n    at Object.<anonymous> (a.test.js:5:1)\n", "noticed"),
             ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nerror: could not compile `app`\n", "depends-on-change"),
             ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "depends-on-change"),
@@ -721,7 +742,10 @@ class Tests(unittest.TestCase):
             ("fail", 3, "ImportError: failed to load runner plugin\n", "noticed"),
             ("fail", 1, "Failed to load runner configuration\n", "noticed"),
             ("fail", 1, "ERROR: test_bad (unittest.loader._FailedTest.test_bad)\nFailed to import test module: test_bad\nERROR: runTest (sample.T.runTest)\nValueError: boom\nFAILED (errors=2)\n", "noticed"),
-            ("fail", 1, "FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\n=== 1 failed in 0.02s ===\n", "noticed"),
+            ("fail", 1, 'FAILED tests/test_timeout.py::test_timeout - AssertionError: assert "aborted" == "ok"\n=== 1 failed in 0.02s ===\n', "noticed"),
+            ("fail", 1, "--- FAIL: TestStatus (0.00s)\n    status_test.go:8: got aborted, want ok\n", "noticed"),
+            ("fail", 1, '● returns Timeout\nExpected: "Timeout"\nReceived: "ok"\n', "noticed"),
+            ("fail", 101, "thread 't' panicked at src/lib.rs:5:9:\nleft: Timeout\ntest t ... FAILED\ntest result: FAILED. 0 passed; 1 failed\n", "noticed"),
         ):
             got, _ = old_check._classify_old_failure(state, code, raw, "fallback")
             self.assertEqual(got, want, raw)
@@ -730,7 +754,7 @@ class Tests(unittest.TestCase):
             "Tests:" + " " * 50000 + "x",
             "=" * 50000 + "x",
             "_" * 50000 + "ERROR collecting",
-            "!" * 50000 + "Interrupted:",
+            "!" * 50000 + "Interrupted: 1 error during collection",
             "\n" * 100000 + "AssertionError: boom",
         ])
         t0 = time.monotonic()
