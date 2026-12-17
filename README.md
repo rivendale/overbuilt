@@ -1,5 +1,7 @@
 # overbuilt
 
+> *"It's cheap to increase costs, but expensive to decrease them."* — [Adam Coster](https://gems.wiki/gems/butterscotch-shenanigans/cheap-to-increase-costs-expensive-to-decrease/)
+
 Coding agents finish the task and then keep going. They add a tenth test for the same branch, a review
 step for a one-line change, and a paragraph on the page explaining how the page was made. Each addition
 looks responsible. Together they slow every later change and bury what matters.
@@ -120,7 +122,7 @@ Use the bundled composite action (zero `pip install`, writes a report-only summa
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
     fetch-depth: 0
-- uses: rivendale/overbuilt@078cdb85e98db8433fc09453135eacec5b8876e3 # or a later commit you have read
+- uses: rivendale/overbuilt@e3559b8fa886337253f42236106614a0a6abe313 # or a later commit you have read
 ```
 
 Or run the CLI directly:
@@ -172,8 +174,9 @@ test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py
 
 [AGENTS-SNIPPET.md](AGENTS-SNIPPET.md) is a short block to paste into `AGENTS.md`, `CLAUDE.md` or any
 agent instruction file. [PLAYBOOK.md](PLAYBOOK.md) is a one-page team guide, [PRINCIPLES.md](PRINCIPLES.md)
-gives the reasoning and sources behind each rule, and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo
-measurements, structural red-tape causes, and traps.
+gives the reasoning and sources behind each rule, [SECURITY-AUDIT.md](SECURITY-AUDIT.md) covers
+adversarial review and data boundaries (with [SECURITY.md](SECURITY.md) for reporting vulnerabilities),
+and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural red-tape causes, and traps.
 
 ## Limits
 

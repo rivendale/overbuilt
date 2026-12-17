@@ -46,5 +46,5 @@ Review public pages with a fresh session that has zero prior context on your rep
 ## 7. Keep instructions short & reuse proven open source
 - Aim for **<= 100 lines** in `AGENTS.md` / `CLAUDE.md` (hard boundaries, ownership, and invariants only).
 - Delete prose rules that repeat what CI or git hooks already enforce, and move multi-step checklists into on-demand skills.
-- Before building infrastructure or tooling from scratch, check vetted open-source catalogs (such as [resourcehub.net](https://resourcehub.net/)) for license-compatible foundations, and pin external actions or scripts to reviewed full commit SHAs.
+- Before building infrastructure or tooling from scratch, check vetted open-source catalogs (such as the companion catalog at [resourcehub.net](https://resourcehub.net/), maintained by this project's authors) for license-compatible foundations, and pin external actions or scripts to reviewed full commit SHAs.
 - See [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for adversarial review, data-boundary, and agent-sandbox rules.

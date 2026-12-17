@@ -1,6 +1,6 @@
 # Field notes from a multi-agent codebase
 
-Notes from an anonymous multi-repository codebase where several coding agents build, review, and merge every day (collected in issue `#3`). Nothing here is specific to one stack.
+Notes from an anonymous multi-repository codebase where several coding agents build, review, and merge every day (collected in issues `#3`, `#16`, and `#20`). Nothing here is specific to one stack.
 
 ## 1. What we measured, and how
 
@@ -42,6 +42,8 @@ Most red tape came from repository structure rather than anyone asking for paper
 - **Reader before writer.** A UI shipped reading a store that nothing populated for most rows; each PR passed alone. Ask of every new read: *what writes this, for which rows, how often?*
 - **Stale status labels.** Labels like "handed back" outlive the fix. Read state from the newest review and checks, never a label.
 - **Stacked PRs.** Each stacked branch multiplies re-reviews when the base moves. Prefer one PR per work order, branched from `main`.
+- **Housekeeping debt.** Parallel agents working in linked git worktrees left about 830 linked worktrees on one machine (659 clean and already merged) plus 125 GB in per-order build caches because "done" meant "PR open". Include non-forced worktree removal (`git worktree remove`, never `--force`) and cache cleanup in the same turn a PR merges—only when the tree is clean, no process is inside it, and its `HEAD` is an ancestor of a merged PR's final head, skipping anything touched in the last day or two.
+- **Rules far from the code.** A coordinator ordered "on retry, update the row" on an append-only audit table; the builder declined and asked how to append instead because the invariant was written next to the enforcing database trigger in the migration, with its date. Rules kept only in a long instruction file are the ones agents overrule.
 
 ## 5. Overbuilt product, not just overbuilt code
 
@@ -65,6 +67,13 @@ Patterns caught only by opening the live screen:
 - **A zero that cannot be non-zero.** Pair every "none found" test with a planted control that does match.
 - **Stale counts.** Print the command beside any measured count.
 - **Report-only first, metadata-only ledger.** Keep ledgers free of PR titles/bodies, and avoid turning an informational metric into a merge gate before the numbers earn it.
+- **A count without a name.** A gateway fired 48 warnings on a real read, mostly under one generic `unlisted_field` name (with counts up to 196), proving fields were dropped without saying which. Output the identifier-shaped path (never the value) so a warning is actionable without a second investigation.
+- **"Generated from the contract", with handwritten parts.** A generator read a schema and still used a handwritten enum. Change the source once and confirm the generated output updates or its freshness check fails.
+- **The check that only CI runs.** Putting a staleness check only in CI delays feedback until push. Put freshness checks in the cheapest local gate first.
+- **Quieting an alert by renaming failure.** Before turning a single read timeout into a "degraded" success count, ask whether the failure itself can be fixed (for example by retrying that read).
+- **A cleanup that removed nothing.** A reap command that only deletes its own tool's worktrees can print `removed 0` and exit 0 while disk stays full. Read a dry run's output for the exact targets you expect to disappear before queuing the real cleanup.
+- **Diagnostics have a budget too.** A read-only listing made ~1,700 API calls per run against a shared 5,000/hour allowance; running it three times in an hour starved other work. Print a diagnostic's call cost next to its result.
+- **Queued instructions go stale.** State the timestamp next to any queued metric (such as free disk space), and have the reader re-check live numbers before acting.
 
 ## 8. Baseline measuring script (standard library + `gh`)
 
