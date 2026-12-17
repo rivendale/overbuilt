@@ -100,7 +100,7 @@ command that takes text on standard input:
 overbuilt words https://example.com/ --judge "llm -m your-model"
 ```
 
-Known limits of `words`: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; lines inside `<pre>` blocks are joined when the page contains block tags; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
+Known limits of `words`: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
 
 ```sh
 overbuilt rules

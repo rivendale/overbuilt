@@ -592,6 +592,12 @@ class Tests(unittest.TestCase):
             ('<svg aria-label="a > b" /><p>Quoted gt.</p>', ["Quoted gt."]),
             ("<!-- <svg> --><p>After comment.</p><svg>drop</svg>", ["After comment."]),
             ("<!--><p>Short one.</p><!---><p>Short two.</p>", ["Short one.", "Short two."]),
+            ("<!---><p>TODO</p><!-- later -->", ["TODO"]),
+            ("<div><pre>TODO&#10;No tracking</pre></div>", ["TODO", "No tracking"]),
+            ('<svg><foreignObject width="100" height="100"><p>TODO</p></foreignObject></svg >', ["TODO"]),
+            ("<template><svg><foreignObject>TODO</foreignObject></svg></template><p>Visible.</p>", ["Visible."]),
+            ("<textarea/>No&#32;tracking</textarea>", ["No tracking"]),
+            ("<p>Hi</p></", ["Hi", "</"]),
             ("<html><head><title>T</title><body><p>Omitted head close.</p></body></html>", ["Omitted head close."]),
             ("<head><title>T</title><p>Omitted body too.</p>", ["Omitted body too."]),
             ("<head><title>T</title>Bare text after head.", ["Bare text after head."]),
@@ -630,6 +636,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(words_check.check('<svg><script href="x"/></svg>')["needs_browser"])
         self.assertTrue(words_check.check("<svg><title><script src=x></script></title></svg>")["needs_browser"])
         self.assertTrue(words_check.check("<script src=x></script><iframe>" + "<img> " * 20 + "</iframe>")["needs_browser"])
+        self.assertTrue(words_check.check("<script src=x></script><textarea/>" + " &nbsp;" * 20 + "</textarea>")["needs_browser"])
         unclosed = words_check.check("<p>" + "word " * 25 + "TODO.</p><svg><path><p>prose</p>")
         self.assertTrue(unclosed["needs_browser"] and len(unclosed["flagged"]) == 1)
         self.assertIn("TODO.", words_check.render("u.html", unclosed))

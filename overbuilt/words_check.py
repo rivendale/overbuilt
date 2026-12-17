@@ -71,7 +71,7 @@ _HEAD_TAGS = frozenset({
 })
 _RAW_TEXT_TAGS = frozenset({"script", "style", "noscript", "iframe", "noembed", "noframes"})
 _BLOCK_TAGS = frozenset({
-    "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6",
+    "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
@@ -122,23 +122,41 @@ class _VisibleTextParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
+        self._fo_indices: list[int] = []
         self._math_depth = 0
-        self.parts: list[tuple[bool, str]] = []  # (is_block_break, text)
+        self._pre_depth = 0
+        self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.has_block = False
         self.saw_markup = False
         self.saw_script = False
         self.saw_shell = False
 
+    def _is_skipping(self) -> bool:
+        return bool(self.skip_stack) and (not self._fo_indices or len(self.skip_stack) - 1 > self._fo_indices[-1])
+
     def _in_foreign(self) -> bool:
-        return bool(self._skip_counts.get("svg") or self._math_depth)
+        return bool(self._math_depth or (self._skip_counts.get("svg") and self._is_skipping()))
+
+    def _enter_raw_mode(self, tag: str, escapable: bool = False) -> None:
+        if escapable:
+            try:
+                self.set_cdata_mode(tag, escapable=True)
+                return
+            except TypeError:
+                pass
+        self.set_cdata_mode(tag)
 
     def _push_skip(self, tag: str) -> None:
-        if not self.skip_stack:
+        if not self._is_skipping():
             self.parts.append((False, " "))
         self.skip_stack.append(tag)
         self._skip_counts[tag] = self._skip_counts.get(tag, 0) + 1
+        if tag == "foreignobject":
+            self._fo_indices.append(len(self.skip_stack) - 1)
 
     def _pop_skip_one(self) -> str:
+        if self._fo_indices and self._fo_indices[-1] == len(self.skip_stack) - 1:
+            self._fo_indices.pop()
         popped = self.skip_stack.pop()
         left = self._skip_counts[popped] - 1
         if left:
@@ -161,7 +179,7 @@ class _VisibleTextParser(HTMLParser):
     def _note_tags(self, tag: str) -> None:
         if tag == "script":
             self.saw_script = True
-        if tag in _SHELL_TAGS and (not self.skip_stack or self.skip_stack == ["head"]):
+        if tag in _SHELL_TAGS and (not self._is_skipping() or self.skip_stack == ["head"]):
             self.saw_shell = True
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -171,10 +189,17 @@ class _VisibleTextParser(HTMLParser):
         self._note_tags(tag)
         if tag == "math":
             self._math_depth += 1
+        if (tag == "foreignobject" and self.skip_stack and self.skip_stack[-1] == "svg"
+                and self._skip_counts.get("svg", 0) + self._skip_counts.get("foreignobject", 0) == len(self.skip_stack)):
+            self._push_skip(tag)
+            self.parts.append((False, " "))
+            return
         if tag in _SKIP_TAGS:
             self._push_skip(tag)
             return
-        if not self.skip_stack:
+        if not self._is_skipping():
+            if tag == "pre":
+                self._pre_depth += 1
             self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -183,17 +208,17 @@ class _VisibleTextParser(HTMLParser):
                 # HTML5 ignores '/' on non-void HTML skipped elements outside foreign <svg>/<math>.
                 self.handle_starttag(tag, attrs)
                 if tag in _RAW_TEXT_TAGS or tag == "title":
-                    self.set_cdata_mode(tag)
+                    self._enter_raw_mode(tag, escapable=(tag == "title"))
                 return
             if tag in ("textarea", "xmp"):
                 self.handle_starttag(tag, attrs)
-                self.set_cdata_mode(tag)
+                self._enter_raw_mode(tag, escapable=(tag == "textarea"))
                 return
         self.saw_markup = True
         if tag not in _HEAD_TAGS:
             self._close_implicit_head()
         self._note_tags(tag)
-        if not self.skip_stack:
+        if not self._is_skipping():
             if tag in _SKIP_TAGS:
                 self.parts.append((False, " "))
             else:
@@ -203,28 +228,32 @@ class _VisibleTextParser(HTMLParser):
         self.saw_markup = True
         if tag == "math" and self._math_depth > 0:
             self._math_depth -= 1
-        if self.skip_stack:
-            if self._skip_counts.get(tag):
-                while self.skip_stack:
-                    if self._pop_skip_one() == tag:
-                        break
-                if not self.skip_stack:
-                    self.parts.append((False, " "))
+        if self.skip_stack and self._skip_counts.get(tag):
+            was_skipping = self._is_skipping()
+            while self.skip_stack:
+                if self._pop_skip_one() == tag:
+                    break
+            if was_skipping and not self._is_skipping():
+                self.parts.append((False, " "))
             return
+        if self._is_skipping():
+            return
+        if tag == "pre" and self._pre_depth > 0:
+            self._pre_depth -= 1
         self._emit_tag(tag)
 
     def handle_data(self, data: str) -> None:
         if self.skip_stack == ["head"] and data.strip():
             self._close_implicit_head()
-        if self.skip_stack:
+        if self._is_skipping():
             if (self._in_foreign() or self.cdata_elem != "title") and _SCRIPT_IN_DATA.search(data):
                 self.saw_script = True
             return
-        self.parts.append((False, data))
+        self.parts.append((self._pre_depth > 0, data))
 
     def handle_comment(self, data: str) -> None:
         self.saw_markup = True
-        if not self.skip_stack:
+        if not self._is_skipping():
             self.parts.append((False, " "))
 
     def handle_decl(self, decl: str) -> None:
@@ -279,7 +308,7 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
         parser.close()
     except ValueError:
         parse_failed = True
-    unfinished_markup = len(tail) > 1 and tail.startswith("<") and not tail.startswith("<!--")
+    unfinished_markup = len(tail) > 1 and tail != "</" and tail.startswith("<") and not tail.startswith("<!--")
     if not parse_failed and (not parser.saw_markup or (not had_markup_before_close and unfinished_markup)):
         try:
             plain = html.unescape(safe)
@@ -291,14 +320,14 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
     if unfinished_markup:
         if _UNFINISHED_TAG_OR_CDATA.match(tail):
             incomplete = True
-        if not parser.skip_stack and parser.cdata_elem is None and tail[:9].upper() != "<![CDATA[":
+        if not parser._is_skipping() and parser.cdata_elem is None and tail[:9].upper() != "<![CDATA[":
             try:
                 parser.parts.append((False, html.unescape(tail)))
             except ValueError:
                 parser.parts.append((False, tail))
                 incomplete = True
     if parser.has_block:
-        text = "".join(s if is_blk else re.sub(r"[\r\n]+", " ", s) for is_blk, s in parser.parts)
+        text = "".join(s if keep_nl else re.sub(r"[\r\n]+", " ", s) for keep_nl, s in parser.parts)
     else:
         text = "".join(s for _, s in parser.parts)
     return re.sub(r"[ \t\r\f\v]+", " ", text), parser.saw_script, parser.saw_shell, incomplete
