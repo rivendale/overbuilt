@@ -582,6 +582,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(cli.returncode, 1, cli.stderr)
         self.assertIn("cannot check", cli.stdout)
 
+    def test_words_parser_handles_edge_case_html_and_unclosed_comments(self):
+        cases = [
+            ("<script>bad</script ><p>Spaced end.</p>", ["Spaced end."]),
+            ("<script>bad</script\n><p>Newline end.</p>", ["Newline end."]),
+            ("<svg width='1' /><p>Keep me.</p><svg>drop</svg>", ["Keep me."]),
+            ("<svg/><p>Keep A.</p></svg><p>Keep B.</p>", ["Keep A.", "Keep B."]),
+            ("<script data-base=/app/>var x=1;</script><p>Slash attr.</p>", ["Slash attr."]),
+            ('<svg aria-label="a > b" /><p>Quoted gt.</p>', ["Quoted gt."]),
+            ("<!-- <svg> --><p>After comment.</p><svg>drop</svg>", ["After comment."]),
+            ("<!--><p>Short one.</p><!---><p>Short two.</p>", ["Short one.", "Short two."]),
+            ("<html><head><title>T</title><body><p>Omitted head close.</p></body></html>", ["Omitted head close."]),
+            ("<head><title>T</title><p>Omitted body too.</p>", ["Omitted body too."]),
+            ("<head><title>T</title>Bare text after head.", ["Bare text after head."]),
+            ("<script/>hidden()</script><p>After self-closed script.</p>", ["After self-closed script."]),
+            ("<svg><script/></svg><p>After svg script.</p>", ["After svg script."]),
+            ("x<y and TODO", ["x<y and TODO"]),
+            ("<p>Before.</p><div class='unclosed'", ["Before."]),
+            ("<p>&lt;script&gt; literal &amp; safe.</p>", ["<script> literal & safe."]),
+        ]
+        for raw, want in cases:
+            self.assertEqual(words_check.sentences(words_check.visible_text(raw)), want, raw)
+        # Non-ASCII lookalike (<ſcript>) never folds to <script>; unclosed comments & deep unmatched tags stay linear
+        folded = words_check.check("<ſcript>alert(1)</ſcript><p>Visible.</p>")
+        self.assertFalse(folded["needs_browser"])
+        self.assertIn("Visible.", folded["text"])
+        many = words_check.check("<p>Before.</p>" + "<!--" * 20000)
+        self.assertEqual(words_check.sentences(many["text"]), ["Before."])
+        self.assertFalse(many["needs_browser"])
+        deep = words_check.check("<svg>" * 4000 + "</p>" * 4000)
+        self.assertEqual(deep["words"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

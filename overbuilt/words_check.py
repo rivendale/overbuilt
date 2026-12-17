@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 
 from .common import Fail, safe_text
@@ -60,19 +61,162 @@ JUDGE_PROMPT = (
 )
 
 
-_BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
-_SCRIPT_TAG = re.compile(r"(?i)<script(?:\s|>|/)")
-_HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)(?:\s|>|/)")
+_SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template", "head", "title"})
+_HEAD_TAGS = frozenset({
+    "base", "basefont", "bgsound", "link", "meta",
+    "noframes", "noscript", "script", "style", "template", "title",
+})
+_RAW_TEXT_TAGS = frozenset({"script", "style"})
+_BLOCK_TAGS = frozenset({
+    "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6",
+    "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
+})
+_SHELL_TAGS = frozenset({"html", "body", "div", "script"})
+
+
+class _VisibleTextParser(HTMLParser):
+    """Single-pass HTML-to-visible-text extractor using stdlib html.parser.
+
+    Contract:
+    - Skips script/style (in HTMLParser CDATA mode; self-closing <script/> and
+      <style/> also enter raw-text mode per HTML5) and noscript/svg/template/head/title
+      via an O(1)-lookup nesting stack; self-closing non-raw tags (e.g. <svg/>) do
+      not push onto the stack.
+    - An unclosed <head> closes implicitly on any non-head element or non-whitespace
+      text node (matching HTML5 omitted </head> and <body>).
+    - Standard comments, HTML5 abrupt-closing short comments (<!-->, <!--->), and
+      unterminated comments at EOF are consumed as comments (never setting script/shell).
+    - Plain text with no completed HTML markup (e.g. "x<y and TODO") is returned intact;
+      inside HTML documents, unterminated start tags at EOF emit no visible text.
+    - Non-ASCII tag lookalikes (e.g. <ſcript>) are not ASCII tags and never fold to
+      <script>; character references are decoded once (convert_charrefs=True).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.skip_stack: list[str] = []
+        self._skip_counts: dict[str, int] = {}
+        self.parts: list[tuple[bool, str]] = []  # (is_block_break, text)
+        self.has_block = False
+        self.saw_markup = False
+        self.saw_script = False
+        self.saw_shell = False
+
+    def _push_skip(self, tag: str) -> None:
+        if not self.skip_stack:
+            self.parts.append((False, " "))
+        self.skip_stack.append(tag)
+        self._skip_counts[tag] = self._skip_counts.get(tag, 0) + 1
+
+    def _pop_skip_one(self) -> str:
+        popped = self.skip_stack.pop()
+        left = self._skip_counts[popped] - 1
+        if left:
+            self._skip_counts[popped] = left
+        else:
+            del self._skip_counts[popped]
+        return popped
+
+    def _close_implicit_head(self) -> None:
+        if self.skip_stack == ["head"]:
+            self._pop_skip_one()
+
+    def _emit_tag(self, tag: str) -> None:
+        if tag in _BLOCK_TAGS:
+            self.has_block = True
+            self.parts.append((True, " \n "))
+        else:
+            self.parts.append((False, " "))
+
+    def _note_tags(self, tag: str) -> None:
+        if tag == "script" and (not self.skip_stack or self.skip_stack == ["head"]):
+            self.saw_script = True
+        if tag in _SHELL_TAGS and (not self.skip_stack or self.skip_stack == ["head"]):
+            self.saw_shell = True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.saw_markup = True
+        if tag not in _HEAD_TAGS:
+            self._close_implicit_head()
+        self._note_tags(tag)
+        if tag in _SKIP_TAGS:
+            self._push_skip(tag)
+            return
+        if not self.skip_stack:
+            self._emit_tag(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _RAW_TEXT_TAGS and not self._skip_counts.get("svg"):
+            # HTML5 ignores '/' on <script/> and <style/> outside foreign <svg> elements;
+            # keep scanning in CDATA mode until the matching end tag.
+            self.handle_starttag(tag, attrs)
+            self.set_cdata_mode(tag)
+            return
+        self.saw_markup = True
+        if tag not in _HEAD_TAGS:
+            self._close_implicit_head()
+        self._note_tags(tag)
+        if not self.skip_stack:
+            if tag in _SKIP_TAGS:
+                self.parts.append((False, " "))
+            else:
+                self._emit_tag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        self.saw_markup = True
+        if self.skip_stack:
+            if self._skip_counts.get(tag):
+                while self.skip_stack:
+                    if self._pop_skip_one() == tag:
+                        break
+                if not self.skip_stack:
+                    self.parts.append((False, " "))
+            return
+        self._emit_tag(tag)
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_stack == ["head"] and data.strip():
+            self._close_implicit_head()
+        if not self.skip_stack:
+            self.parts.append((False, data))
+
+    def handle_comment(self, data: str) -> None:
+        self.saw_markup = True
+        if not self.skip_stack:
+            self.parts.append((False, " "))
+
+    def handle_decl(self, decl: str) -> None:
+        self.saw_markup = True
+
+    def parse_comment(self, i: int, report: int = 1) -> int:
+        # HTML5 abrupt-closing empty comments (<!--> and <!--->) must close immediately
+        # before Python's stdlib searches ahead for a later '-->'.
+        if self.rawdata.startswith(">", i + 4):
+            if report:
+                self.handle_comment("")
+            return i + 5
+        if self.rawdata.startswith("->", i + 4):
+            if report:
+                self.handle_comment("")
+            return i + 6
+        return super().parse_comment(i, report)
+
+
+def _extract(source: str) -> tuple[str, bool, bool]:
+    parser = _VisibleTextParser()
+    parser.feed(source)
+    parser.close()
+    if not parser.saw_markup:
+        return re.sub(r"[ \t\r\f\v]+", " ", html.unescape(source)), False, False
+    if parser.has_block:
+        text = "".join(s if is_blk else re.sub(r"[\r\n]+", " ", s) for is_blk, s in parser.parts)
+    else:
+        text = "".join(s for _, s in parser.parts)
+    return re.sub(r"[ \t\r\f\v]+", " ", text), parser.saw_script, parser.saw_shell
 
 
 def visible_text(source: str) -> str:
-    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", source)
-    s = re.sub(r"(?is)<!--.*?-->", " ", s)
-    if _BLOCK_TAG.search(s):
-        s = re.sub(r"[\r\n]+", " ", s)
-        s = _BLOCK_TAG.sub(" \n ", s)
-    s = html.unescape(re.sub(r"<[^>]+>", " ", s))
-    return re.sub(r"[ \t\r\f\v]+", " ", s)
+    return _extract(source)[0]
 
 
 def sentences(text: str) -> list[str]:
@@ -141,23 +285,8 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def _drop_comments(source: str) -> str:
-    out, pos = [], 0
-    while True:
-        i = source.find("<!--", pos)
-        if i < 0:
-            break
-        j = source.find("-->", i + 4)
-        if j < 0:
-            break
-        out.append(source[pos:i])
-        pos = j + 3
-    out.append(source[pos:])
-    return " ".join(out)
-
-
 def check(source: str, never_flag: list[str] | None = None, min_words: int = 20) -> dict:
-    text = visible_text(source)
+    text, saw_script, saw_shell = _extract(source)
     sents = sentences(text)
     keep = [_norm(p) for p in (never_flag or []) if isinstance(p, str) and sum(ch.isalnum() for ch in p) >= 3]
     found = []
@@ -177,8 +306,7 @@ def check(source: str, never_flag: list[str] | None = None, min_words: int = 20)
     flagged = sum(len(f["sentence"].split()) for f in found)
     needs_browser = False
     if not found and total < min_words:
-        raw = _drop_comments(source)
-        needs_browser = bool(_SCRIPT_TAG.search(raw)) or (total == 0 and bool(_HTML_SHELL.search(raw)))
+        needs_browser = saw_script or (total == 0 and saw_shell)
     return {"words": total, "sentences": len(sents), "flagged": found, "flagged_words": flagged,
             "skipped": skipped, "share": flagged / total if total else 0.0,
             "needs_browser": needs_browser, "min_words": min_words,

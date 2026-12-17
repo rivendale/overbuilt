@@ -100,7 +100,7 @@ command that takes text on standard input:
 overbuilt words https://example.com/ --judge "llm -m your-model"
 ```
 
-Known limits of the regex-based `words` parser: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; lines inside `<pre>` blocks are joined when the page contains block tags; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
+Known limits of `words`: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and an ASCII letter, digit, or straight quote, inflating the sentence count; lines inside `<pre>` blocks are joined when the page contains block tags; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined. Pages with no rule findings, fewer than `words_min_words` (default 20) visible words, and a `<script>` tag or empty HTML shell report `cannot check` instead of `nothing flagged` (render them in a browser first).
 
 ```sh
 overbuilt rules
@@ -198,9 +198,11 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
 - `process` sees only the comments and review summaries on the pull request, and counts the author's too.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
-  command without tools for pages you do not control. The tag stripper is regex-based and can misread a
-  spaced closing tag (`</script >`), a self-closing `<svg/>` followed by a later `</svg>`, or `>` inside an
-  attribute; a parser-based reader is tracked in an open issue.
+  command without tools for pages you do not control. HTML extraction uses Python's `html.parser`
+  (unterminated comments and unclosed `script`, `style`, `noscript`, `svg`, `template`, `head`, and
+  `title` blocks are skipped to EOF; HTML5 short comments `<!-->` and `<!--->` close immediately;
+  non-ASCII tag lookalikes such as `<ſcript>` are never folded to ASCII tags, with the opening text
+  kept literal and `</ſcript>` parsed as a bogus comment).
 
 ## Related
 
