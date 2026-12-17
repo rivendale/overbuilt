@@ -62,11 +62,11 @@ JUDGE_PROMPT = (
 
 _BLOCK_TAG = re.compile(r"</?(?:p|div|li|h[1-6]|br|tr|section|article|header|footer|nav|button|td|th)\b[^>]*>", re.I)
 _SCRIPT_TAG = re.compile(r"(?i)<script(?:\s|>|/)")
-_HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)\b")
+_HTML_SHELL = re.compile(r"(?i)<(?:html|body|div|script)(?:\s|>|/)")
 
 
 def visible_text(source: str) -> str:
-    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", source)
+    s = re.sub(r"(?is)<(script|style|noscript|svg|template|head)(?:\s|>|/).*?</\1\s*>", " ", source)
     s = re.sub(r"(?is)<!--.*?-->", " ", s)
     if _BLOCK_TAG.search(s):
         s = re.sub(r"[\r\n]+", " ", s)
