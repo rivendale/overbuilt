@@ -91,14 +91,10 @@ _RAW_TEXT_TAGS = frozenset({"script", "style", "noscript", "iframe", "noembed", 
 _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
-    "blockquote", "main", "aside", "figure", "figcaption", "details", "summary",
-    "form", "fieldset", "table", "thead", "tbody", "tfoot", "ul", "ol", "dl", "dt", "dd",
-    "address", "dialog",
 })
-_BLOCK_CONTAINERS = _BLOCK_TAGS - {"br"}
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
-_UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:/?[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
+_UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
 _LONG_CHARREF = re.compile(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}))(;?)")
 
 
@@ -131,8 +127,6 @@ class _VisibleTextParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
-        self._open_blocks: list[str] = []
-        self._open_block_counts: dict[str, int] = {}
         self._pre_depth = 0
         self._nav_depth = 0
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
@@ -169,34 +163,6 @@ class _VisibleTextParser(HTMLParser):
         if self.skip_stack == ["head"]:
             self._pop_skip_one()
 
-    def _push_block(self, tag: str) -> None:
-        if tag in _BLOCK_CONTAINERS:
-            if self._open_blocks and self._open_blocks[-1] == "p":
-                self._close_block("p")
-            self._open_blocks.append(tag)
-            self._open_block_counts[tag] = self._open_block_counts.get(tag, 0) + 1
-            if tag == "pre":
-                self._pre_depth += 1
-            elif tag == "nav":
-                self._nav_depth += 1
-
-    def _close_block(self, tag: str) -> None:
-        if not self._open_block_counts.get(tag):
-            return
-        while self._open_blocks:
-            popped = self._open_blocks.pop()
-            left = self._open_block_counts[popped] - 1
-            if left:
-                self._open_block_counts[popped] = left
-            else:
-                del self._open_block_counts[popped]
-            if popped == "pre" and self._pre_depth > 0:
-                self._pre_depth -= 1
-            elif popped == "nav" and self._nav_depth > 0:
-                self._nav_depth -= 1
-            if popped == tag:
-                break
-
     def _emit_tag(self, tag: str) -> None:
         if tag in _BLOCK_TAGS or (tag == "a" and self._nav_depth > 0):
             self.parts.append((True, " \n "))
@@ -229,7 +195,10 @@ class _VisibleTextParser(HTMLParser):
         if not self.skip_stack:
             if tag == "plaintext":
                 self.refused = True
-            self._push_block(tag)
+            if tag == "pre":
+                self._pre_depth += 1
+            elif tag == "nav":
+                self._nav_depth += 1
             self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -275,7 +244,10 @@ class _VisibleTextParser(HTMLParser):
                 if not self.skip_stack:
                     self.parts.append((False, " "))
             return
-        self._close_block(tag)
+        if tag == "pre" and self._pre_depth > 0:
+            self._pre_depth -= 1
+        elif tag == "nav" and self._nav_depth > 0:
+            self._nav_depth -= 1
         self._emit_tag(tag)
 
     def handle_data(self, data: str) -> None:
@@ -356,8 +328,7 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
     if unfinished_markup:
         if _UNFINISHED_TAG_OR_CDATA.match(tail):
             incomplete = True
-        if (not parser.skip_stack and parser.cdata_elem is None
-                and tail[:9].upper() != "<![CDATA[" and not tail.startswith("</")):
+        if not parser.skip_stack and parser.cdata_elem is None and tail[:9].upper() != "<![CDATA[":
             try:
                 parser.parts.append((False, html.unescape(tail)))
             except ValueError:
