@@ -141,6 +141,21 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _drop_comments(source: str) -> str:
+    out, pos = [], 0
+    while True:
+        i = source.find("<!--", pos)
+        if i < 0:
+            break
+        j = source.find("-->", i + 4)
+        if j < 0:
+            break
+        out.append(source[pos:i])
+        pos = j + 3
+    out.append(source[pos:])
+    return " ".join(out)
+
+
 def check(source: str, never_flag: list[str] | None = None, min_words: int = 20) -> dict:
     text = visible_text(source)
     sents = sentences(text)
@@ -160,12 +175,10 @@ def check(source: str, never_flag: list[str] | None = None, min_words: int = 20)
                 break
     total = sum(len(s.split()) for s in sents)
     flagged = sum(len(f["sentence"].split()) for f in found)
-    no_comments = re.sub(r"(?is)<!--.*?-->", " ", source)
-    needs_browser = (
-        not found
-        and total < min_words
-        and (bool(_SCRIPT_TAG.search(no_comments)) or (total == 0 and bool(_HTML_SHELL.search(no_comments))))
-    )
+    needs_browser = False
+    if not found and total < min_words:
+        raw = _drop_comments(source)
+        needs_browser = bool(_SCRIPT_TAG.search(raw)) or (total == 0 and bool(_HTML_SHELL.search(raw)))
     return {"words": total, "sentences": len(sents), "flagged": found, "flagged_words": flagged,
             "skipped": skipped, "share": flagged / total if total else 0.0,
             "needs_browser": needs_browser, "min_words": min_words,

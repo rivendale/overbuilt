@@ -572,6 +572,8 @@ class Tests(unittest.TestCase):
         self.assertFalse(rich["needs_browser"])
         custom = words_check.check("<script-box></script-box>")
         self.assertFalse(custom["needs_browser"])
+        unclosed_comments = words_check.check('<script>const x="' + '<!--' * 20000 + '";</script>')
+        self.assertTrue(unclosed_comments["needs_browser"])
         d = Path(tempfile.mkdtemp(prefix="overbuilt-spa-"))
         MADE.append(d)
         (d / "spa.html").write_text(spa)
