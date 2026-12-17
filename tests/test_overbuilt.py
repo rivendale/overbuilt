@@ -678,9 +678,46 @@ class Tests(unittest.TestCase):
         many = words_check.check("<p>Before.</p>" + "<!--" * 20000)
         self.assertEqual(words_check.sentences(many["text"]), ["Before."])
         self.assertFalse(many["needs_browser"])
-        deep = words_check.check("<template>" * 4000 + "</p>" * 4000)
-        self.assertEqual(deep["words"], 0)
-        self.assertTrue(deep["needs_browser"])
+        # Timing-independent O(1) check (#28): rejects any linear membership scan on skip_stack
+        class NoScanList(list):
+            def __contains__(self, item):
+                raise AssertionError("linear membership scan on skip_stack")
+        p = words_check._VisibleTextParser()
+        p.skip_stack = NoScanList()
+        p.feed("<template>" * 4000 + "</p>" * 4000)
+        p.close()
+        self.assertEqual(len(p.skip_stack), 4000)
+
+    def test_words_parser_resets_enclosing_pre_and_rejects_eof_endtag(self):
+        # #28: enclosing containers (div, blockquote) reset inner <pre>; implicit <p> close does not
+        self.assertEqual(len(words_check.check("<div><pre>x</div><p>No\ntracking.</p>")["flagged"]), 1)
+        self.assertEqual(len(words_check.check("<blockquote><pre>x</blockquote>No\ntracking.")["flagged"]), 1)
+        self.assertEqual(words_check.check("<p><pre>x</p>No\ntracking.</pre>")["flagged"], [])
+        eof_end = words_check.check('<script src="/app.js"></script></p title="' + "word " * 25)
+        self.assertTrue(eof_end["needs_browser"] and eof_end["incomplete"])
+        self.assertEqual(eof_end["words"], 0)
+
+    def test_words_nav_links_and_our_process_context(self):
+        # #25: nav links split into separate lines; bare "our process" is unflagged while page-making prose is caught
+        nav_page = ('<nav><a href="/process">Our Process</a> <a href="/team">Meet the Team</a></nav>'
+                    '<p>Explore the framework that drives our process.</p>')
+        nav_res = words_check.check(nav_page)
+        self.assertEqual(words_check.sentences(nav_res["text"])[:2], ["Our Process", "Meet the Team"])
+        self.assertEqual(nav_res["flagged"], [])
+        self.assertEqual(len(words_check.check("<p>Read our editorial process before publishing.</p>")["flagged"]), 1)
+        self.assertEqual(len(words_check.check("<p>Our methodology explains how we select sources.</p>")["flagged"]), 1)
+
+    def test_words_flags_self_narrating_presentation_copy(self):
+        # #31: hyphenated & spaced style narration is flagged; unrelated physical/data copy passes
+        meta = words_check.check(
+            "<p>Grouped into 3 plain-English tiers.</p>"
+            "<p>A plain-language guide.</p>"
+            "<p>At-a-glance results.</p>"
+            "<p>Easy-to-scan charts.</p>"
+        )
+        self.assertEqual(len(meta["flagged"]), 4, meta["flagged"])
+        clean = words_check.check("<p>FY2027 revenue growth by valuation tier.</p><p>The barcode is easy to scan.</p>")
+        self.assertEqual(clean["flagged"], [])
 
 
 if __name__ == "__main__":

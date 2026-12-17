@@ -31,7 +31,10 @@ KINDS = {
     "how the page was made": [
         r"\b(vetted|verified|reviewed|curated|checked|audited|handpicked|hand-picked) (for|by|against|and)\b",
         r"\b(last|recently) (checked|verified|reviewed|updated|refreshed)\b", r"\b(generated|written|built|made) (by|with) (an? )?(ai|llm|claude|gpt|gemini)\b",
-        r"\bai[- ]generated\b", r"\bour (process|methodology|pipeline|review process)\b", r"\bhuman[- ]reviewed\b",
+        r"\bai[- ]generated\b",
+        r"\bour (?:review|editorial|curation|selection|fact[- ]checking) (?:process|methodology|pipeline)\b",
+        r"\bour methodology (?:for|explains|describes|uses|covers|checks|selects)\b",
+        r"\bhuman[- ]reviewed\b",
         r"\bearned (its|their) (place|shelf|spot)\b",
         r"\bno primary source\b", r"\bcould not verify\b", r"\bnot verified,?\s*left out\b",
         r"\bone source from each website\b",
@@ -44,6 +47,10 @@ KINDS = {
         r"\bthis (page|site|website|section|dashboard|tool) (is|was|shows|lists|contains|provides|helps|lets|allows)\b",
         r"\b(below|here) (you'll|you will|you can) (find|see)\b", r"\bwelcome to\b", r"\bin this (section|page)\b",
         r"\b(click|tap|select|press) (on )?(the|a|any) \w+ (below|above )?to\b", r"\bscroll down\b",
+        r"\bplain[- ]english\b", r"\bplain[- ]language\b", r"\bat[- ]a[- ]glance\b",
+        r"\beasy[- ]to[- ](?:read|scan|understand) (?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|tiers?|pages?|sections?|format|overview|copy|text)\b",
+        r"\b(?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|pages?|sections?|copy|text) (?:is |are |that (?:is|are) )?easy[- ]to[- ](?:read|scan|understand)\b",
+        r"\bdesigned for (?:clarity|readability|scannability)\b",
     ],
     "filler": [
         r"\b(seamless(ly)?|effortless(ly)?|powerful|robust|cutting[- ]edge|state[- ]of[- ]the[- ]art|world[- ]class|next[- ]gen(eration)?)\b",
@@ -84,10 +91,14 @@ _RAW_TEXT_TAGS = frozenset({"script", "style", "noscript", "iframe", "noembed", 
 _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
+    "blockquote", "main", "aside", "figure", "figcaption", "details", "summary",
+    "form", "fieldset", "table", "thead", "tbody", "tfoot", "ul", "ol", "dl", "dt", "dd",
+    "address", "dialog",
 })
+_BLOCK_CONTAINERS = _BLOCK_TAGS - {"br"}
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
-_UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
+_UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:/?[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
 _LONG_CHARREF = re.compile(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}))(;?)")
 
 
@@ -120,7 +131,10 @@ class _VisibleTextParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
+        self._open_blocks: list[str] = []
+        self._open_block_counts: dict[str, int] = {}
         self._pre_depth = 0
+        self._nav_depth = 0
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
@@ -155,8 +169,36 @@ class _VisibleTextParser(HTMLParser):
         if self.skip_stack == ["head"]:
             self._pop_skip_one()
 
+    def _push_block(self, tag: str) -> None:
+        if tag in _BLOCK_CONTAINERS:
+            if self._open_blocks and self._open_blocks[-1] == "p":
+                self._close_block("p")
+            self._open_blocks.append(tag)
+            self._open_block_counts[tag] = self._open_block_counts.get(tag, 0) + 1
+            if tag == "pre":
+                self._pre_depth += 1
+            elif tag == "nav":
+                self._nav_depth += 1
+
+    def _close_block(self, tag: str) -> None:
+        if not self._open_block_counts.get(tag):
+            return
+        while self._open_blocks:
+            popped = self._open_blocks.pop()
+            left = self._open_block_counts[popped] - 1
+            if left:
+                self._open_block_counts[popped] = left
+            else:
+                del self._open_block_counts[popped]
+            if popped == "pre" and self._pre_depth > 0:
+                self._pre_depth -= 1
+            elif popped == "nav" and self._nav_depth > 0:
+                self._nav_depth -= 1
+            if popped == tag:
+                break
+
     def _emit_tag(self, tag: str) -> None:
-        if tag in _BLOCK_TAGS:
+        if tag in _BLOCK_TAGS or (tag == "a" and self._nav_depth > 0):
             self.parts.append((True, " \n "))
         else:
             self.parts.append((False, " "))
@@ -187,8 +229,7 @@ class _VisibleTextParser(HTMLParser):
         if not self.skip_stack:
             if tag == "plaintext":
                 self.refused = True
-            if tag == "pre":
-                self._pre_depth += 1
+            self._push_block(tag)
             self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -234,8 +275,7 @@ class _VisibleTextParser(HTMLParser):
                 if not self.skip_stack:
                     self.parts.append((False, " "))
             return
-        if tag == "pre" and self._pre_depth > 0:
-            self._pre_depth -= 1
+        self._close_block(tag)
         self._emit_tag(tag)
 
     def handle_data(self, data: str) -> None:
@@ -316,7 +356,8 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
     if unfinished_markup:
         if _UNFINISHED_TAG_OR_CDATA.match(tail):
             incomplete = True
-        if not parser.skip_stack and parser.cdata_elem is None and tail[:9].upper() != "<![CDATA[":
+        if (not parser.skip_stack and parser.cdata_elem is None
+                and tail[:9].upper() != "<![CDATA[" and not tail.startswith("</")):
             try:
                 parser.parts.append((False, html.unescape(tail)))
             except ValueError:

@@ -42,6 +42,7 @@ Review public pages with a fresh session that has zero prior context on your rep
 - Keep routine disclaimers once in the footer or `/about` (preserving contextual disclosures only where legally required via `words_never_flag`).
 - Delete unverified sentences silently instead of leaving `"Could not verify"` or `"No primary source opened"` notes on a live page.
 - Cut draft labels (`reference note`, `work in progress`), internal build commentary, and sentences that explain what the page is doing.
+- Never narrate presentation style inside the artifact: cut prompt adjectives like `"plain-English"`, `"plain language"`, `"at a glance"`, or `"easy to scan"` from headlines, chart subtitles, and section intros—state what the page or data is, not how nicely it is formatted.
 
 ## 7. Keep instructions short & reuse proven open source
 - Aim for **<= 100 lines** in `AGENTS.md` / `CLAUDE.md` (hard boundaries, ownership, and invariants only).
