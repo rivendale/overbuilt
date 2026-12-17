@@ -8,15 +8,86 @@ the good answer. The command first has to pass on the change itself. The working
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from .break_check import Copy, _put, _run
+from .break_check import Copy, _put, _run, _run_detail
 from .common import NO_HOOKS, Fail, changed_files, clean_env, git, git_bytes, kind, merge_base, repo_root, safe_text
 
 PLACE = "{tests}"
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TEST_BODY_FAILED = re.compile(
+    r"(?:^\s*FAIL:\s|^\s*FAILED\s+\S+::|^\s*---\s+FAIL:|"
+    r"^\s*test\s+\S+\s+\.\.\.\s+FAILED\b|^\s*test result:\s+FAILED\b|"
+    r"^\s*Tests:\s+.*\b[1-9]\d*\s+failed\b|^\s*=+\s+[1-9]\d*\s+failed\b)",
+    re.M,
+)
+_PYTEST_COLLECT_RE = re.compile(
+    r"(?:(?:^|[\s_])ERROR collecting\b|\bInterrupted:\s+\d+\s+errors?\s+during\s+collection\b)",
+    re.M,
+)
+_CARGO_COMPILE_RE = re.compile(r"(?:^\s*error\[E\d+\]:|^\s*error:\s+could not compile\b)", re.M)
+_GO_BUILD_RE = re.compile(r"\[(?:build|setup) failed\]")
+_PRE_RUN_RE = re.compile(
+    r"(?:^\s*(?:E\s+)?(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError):|"
+    r"(?:^|[\s_])ERROR collecting\b|\bInterrupted:\s+\d+\s+errors?\s+during\s+collection\b|"
+    r"^\s*Failed to import test module:|unittest\.loader\._FailedTest\b|"
+    r"Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
+    r"Failed to resolve import\b|Failed to load\b|Test suite failed to run\b|"
+    r"^\s*error\[E\d+\]:|^\s*error:\s+could not compile\b|\[(?:build|setup) failed\]|\bTS\d{4}:)",
+    re.M,
+)
+_FAIL_LINE_RE = re.compile(
+    r"(?:^\s*(?:FAILED|FAIL[:\s]|ERROR:|E\s+|●\s+|AssertionError|ModuleNotFoundError|"
+    r"ImportError|SyntaxError|IndentationError|---\s+FAIL:|error\[E\d+\]:|"
+    r"Failed to import test module:)|(?:^|[\s_])ERROR collecting\b|"
+    r"Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
+    r"Failed to resolve import\b|Failed to load\b|Test suite failed to run\b|"
+    r"\[(?:build|setup) failed\]|\bAssertionError:|\bexpect\s*\(|\bpanicked at\b|\bTS\d{4}:)",
+)
+
+
+def _first_failing_line(clean: str, fallback: str, prefer_pre: bool = False) -> str:
+    rx = _PRE_RUN_RE if prefer_pre else _FAIL_LINE_RE
+    first = ""
+    for ln in clean.splitlines():
+        s = ln.strip()
+        if s and rx.search(s):
+            if prefer_pre and "unittest.loader._FailedTest" in s:
+                first = first or s[:160]
+                continue
+            return s[:160]
+    if first:
+        return first
+    if not prefer_pre:
+        for ln in clean.splitlines():
+            s = ln.strip()
+            if s and re.search(r"\b(?:fail(?:ed|ure)?|error|exception)\b", s, re.I):
+                return s[:160]
+    return fallback
+
+
+def _unclear_pre_run_match(code: int, clean: str) -> bool:
+    """Only promote recognized runner pre-run exit codes (never generic plugin/runtime crashes)."""
+    return (
+        (code == 2 and (bool(_PYTEST_COLLECT_RE.search(clean)) or bool(_GO_BUILD_RE.search(clean))))
+        or (code == 101 and bool(_CARGO_COMPILE_RE.search(clean)))
+    )
+
+
+def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tuple[str, str]:
+    clean = _ANSI.sub("", raw)
+    has_body_fail = bool(_TEST_BODY_FAILED.search(clean))
+    if state == "fail":
+        if bool(_PRE_RUN_RE.search(clean)) and not has_body_fail:
+            return "depends-on-change", _first_failing_line(clean, fallback, prefer_pre=True)
+        return "noticed", _first_failing_line(clean, fallback, prefer_pre=False)
+    if state == "unclear" and not has_body_fail and _unclear_pre_run_match(code, clean):
+        return "depends-on-change", _first_failing_line(clean, fallback, prefer_pre=True)
+    return state, fallback
 
 
 def _skip(why: str) -> dict:
@@ -155,10 +226,14 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
     if state != "pass":
         raise Fail("the test command does not pass on the unchanged commit "
                    f"({'timed out' if state == 'timeout' else 'it said: ' + said}); nothing was measured")
-    state, said = _run(_fill(cmd, copied, old_tree, here), here, timeout, codes)
-    outcome = {"pass": "unnoticed", "fail": "noticed", "timeout": "timeout", "unclear": "unclear"}[state]
+    state, said, raw, code = _run_detail(_fill(cmd, copied, old_tree, here), here, timeout, codes)
+    if state in ("fail", "unclear"):
+        outcome, detail = _classify_old_failure(state, code, raw, said)
+    else:
+        outcome = {"pass": "unnoticed", "timeout": "timeout"}[state]
+        detail = ""
     return {"outcome": outcome, "why": "", "test_files": copied, "not_copied": not_copied,
-            "tests_said": said if state in ("fail", "unclear") else "", "left_behind": ""}
+            "tests_said": detail, "left_behind": ""}
 
 
 def _fill(cmd: list[str], tests: list[str], tree: Path, here: Path) -> list[str]:
@@ -191,6 +266,8 @@ def render(r: dict) -> str:
                f"and ran the test command: {files}"]
         if r["outcome"] == "noticed":
             out.append("    noticed   the tests fail on the old code, so they depend on this change")
+        elif r["outcome"] == "depends-on-change":
+            out.append("  ~ depends-on-change  the tests failed before running on the old code (import, collection, or compile); use break to test behaviour")
         elif r["outcome"] == "unnoticed":
             out.append("  ! unnoticed the tests pass on the old code too: what do they show about this change?")
         elif r["outcome"] == "timeout":

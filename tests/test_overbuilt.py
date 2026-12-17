@@ -582,6 +582,43 @@ class Tests(unittest.TestCase):
         self.assertEqual(cli.returncode, 1, cli.stderr)
         self.assertIn("cannot check", cli.stdout)
 
+    def test_old_check_distinguishes_import_and_collection_failures_from_assertions(self):
+        # Missing symbol import on old code -> depends-on-change (not flagged)
+        d = repo(
+            {"mod.py": "def existing():\n    return 1\n"},
+            {"mod.py": "def existing():\n    return 1\ndef added():\n    return 2\n",
+             "tests/test_mod.py": "import unittest\nfrom mod import added\n"
+                                  "class T(unittest.TestCase):\n"
+                                  "    def test_added(self): self.assertEqual(added(), 2)\n"},
+        )
+        r = old_check.run("main", [sys.executable, "-m", "unittest", "discover", "-s", "tests"], DEFAULTS, d)
+        self.assertEqual(r["outcome"], "depends-on-change", r)
+        self.assertFalse(old_check.flagged(r))
+        self.assertIn("ImportError", r["tests_said"])
+        self.assertIn("depends-on-change", old_check.render(r))
+        # Assertion failure on old code -> noticed with first failing line
+        d2 = repo(
+            {"mod.py": "def calc(x):\n    return x\n"},
+            {"mod.py": "def calc(x):\n    return x + 1\n",
+             "tests/test_mod.py": "import unittest, mod\n"
+                                  "class T(unittest.TestCase):\n"
+                                  "    def test_calc(self): self.assertEqual(mod.calc(1), 2)\n"},
+        )
+        r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
+        self.assertEqual(r2["outcome"], "noticed", r2)
+        self.assertIn("FAIL:", r2["tests_said"])
+        # Runner marker classification (pytest exit 2, vitest/jest, cargo, go, strict exit-3 guard, body failure)
+        for state, code, raw, want in (
+            ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n", "depends-on-change"),
+            ("fail", 1, "FAIL src/a.test.ts\nTest Suites: 1 failed, 1 total\nTests: 0 total\nCannot find package './new'\n", "depends-on-change"),
+            ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nerror: could not compile `app`\n", "depends-on-change"),
+            ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "depends-on-change"),
+            ("unclear", 3, "ImportError: failed to load runner plugin\n", "unclear"),
+            ("fail", 1, "FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\n=== 1 failed in 0.02s ===\n", "noticed"),
+        ):
+            got, _ = old_check._classify_old_failure(state, code, raw, "fallback")
+            self.assertEqual(got, want, raw)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,8 +65,11 @@ old: put 1 changed test file on the code as it was before this change and ran th
 
 `old` asks the opposite question to `break`: do the tests this change added or edited fail without the
 change? It takes the commit the change started from, puts only the changed test files on top of it in a
-temporary worktree, and runs your test command there. "noticed" means the command failed there, which is
-what you want; read what the tests said, because a missing import is a failure too. `{tests}` becomes the
+temporary worktree, and runs your test command there. `noticed` means a test failed on the old code,
+which is necessary, not sufficient: `overbuilt break` is the check that answers whether the tests notice
+broken behaviour. When the old-code run fails before any test body executes (a missing import, collection
+error, or compile error), `old` reports `depends-on-change` instead of `noticed`, and prints a matching
+failure line (or the last output line when a runner is unrecognised) so you can tell the difference. `{tests}` becomes the
 changed test files; leave it out and the whole command runs as written. The command is run twice in all: first on
 the change itself, where it has to pass, then on the old code, each within `break_timeout`. It skips,
 saying why, when the change touches no test file or no code file.

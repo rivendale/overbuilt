@@ -147,6 +147,25 @@ def flip(text: str, path: str = "") -> str | None:
     return None
 
 
+def _run_detail(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) -> tuple[str, str, str, int]:
+    """('pass' | 'fail' | 'unclear' | 'timeout', summary line, full combined output, exit code)."""
+    env = clean_env(PYTHONDONTWRITEBYTECODE="1")
+    try:
+        r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return "timeout", "", "", -1
+    except OSError as e:
+        raise Fail(f"could not run the test command ({cmd[0]}): {e}") from None
+    raw = r.stdout.decode("utf-8", "replace")
+    said = raw.strip().splitlines()
+    code = r.returncode
+    state = "pass" if code == 0 else "unclear" if code < 0 or code >= 126 or (fail_codes and code not in fail_codes) \
+        else "fail"
+    last = said[-1].strip()[:160] if said else ""
+    summary = f"exit {code}, not in break_fail_codes: {last}" if state == "unclear" else last
+    return state, summary, raw, code
+
+
 def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) -> tuple[str, str]:
     """('pass' | 'fail' | 'unclear' | 'timeout', the last line the command printed).
 
@@ -154,19 +173,8 @@ def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) ->
     most test runners use for "a test failed"). Any other non-zero exit is 'unclear':
     a crash, a signal, a runner error. An empty list accepts every code from 1 to 125.
     """
-    env = clean_env(PYTHONDONTWRITEBYTECODE="1")
-    try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        return "timeout", ""
-    except OSError as e:
-        raise Fail(f"could not run the test command ({cmd[0]}): {e}") from None
-    said = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace").strip().splitlines()
-    code = r.returncode
-    state = "pass" if code == 0 else "unclear" if code < 0 or code >= 126 or (fail_codes and code not in fail_codes) \
-        else "fail"
-    last = said[-1].strip()[:160] if said else ""
-    return state, (f"exit {code}, not in break_fail_codes: {last}" if state == "unclear" else last)
+    state, summary, _, _ = _run_detail(cmd, cwd, timeout, fail_codes)
+    return state, summary
 
 
 def _inside(copy: Copy, path: str) -> Path | None:
