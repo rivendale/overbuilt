@@ -582,6 +582,106 @@ class Tests(unittest.TestCase):
         self.assertEqual(cli.returncode, 1, cli.stderr)
         self.assertIn("cannot check", cli.stdout)
 
+    def test_words_parser_handles_edge_case_html_and_unclosed_comments(self):
+        cases = [
+            ("<script>bad</script ><p>Spaced end.</p>", ["Spaced end."]),
+            ("<script>bad</script\n><p>Newline end.</p>", ["Newline end."]),
+            ("<svg width='1' /><p>Keep me.</p><svg><path d='M0 0'/></svg>", ["Keep me."]),
+            ("<svg/><p>Keep A.</p></svg><p>Keep B.</p>", ["Keep A.", "Keep B."]),
+            ("<script data-base=/app/>var x=1;</script><p>Slash attr.</p>", ["Slash attr."]),
+            ('<svg aria-label="a > b" /><p>Quoted gt.</p>', ["Quoted gt."]),
+            ("<!-- <svg> --><p>After comment.</p><svg><circle r='1'/></svg>", ["After comment."]),
+            ("<!--><p>Short one.</p><!---><p>Short two.</p>", ["Short one.", "Short two."]),
+            ("<!---><p>TODO</p><!-- later -->", ["TODO"]),
+            ("<div><pre>TODO&#10;No tracking</pre></div>", ["TODO", "No tracking"]),
+            ("<body>No\ntracking<iframe><p></p></iframe></body>", ["No tracking"]),
+            ("<span>We do not\ntrack you.</span>", ["We do not track you."]),
+            ("<template><svg><foreignObject>TODO</foreignObject></svg></template><p>Visible.</p>", ["Visible."]),
+            ("<textarea/>No&#32;tracking</textarea>", ["No tracking"]),
+            ("<p>Hi</p></", ["Hi", "</"]),
+            ("<html><head><title>T</title><body><p>Omitted head close.</p></body></html>", ["Omitted head close."]),
+            ("<head><title>T</title><p>Omitted body too.</p>", ["Omitted body too."]),
+            ("<head><title>T</title>Bare text after head.", ["Bare text after head."]),
+            ("<script/>var x = '<script>';</script><p>After self-closed script.</p>", ["After self-closed script."]),
+            ("<noscript><script></noscript><p>TODO</p>", ["TODO"]),
+            ("<p>Hi</p><![CDATA[><p>TODO</p>", ["Hi", "TODO"]),
+            ("x<y and TODO", ["x<y and TODO"]),
+            ("a <! and TODO", ["a <!", "and TODO"]),
+            ("<p>Hi</p><! TODO", ["Hi", "<!", "TODO"]),
+            ("<p>Hi</p><? TODO", ["Hi", "<?", "TODO"]),
+            ("<p>Hi</p>1 <", ["Hi", "1 <"]),
+            ("<p>&lt;script&gt; literal &amp; safe.</p>", ["<script> literal & safe."]),
+        ]
+        for raw, want in cases:
+            self.assertEqual(words_check.sentences(words_check.visible_text(raw)), want, raw)
+        # Plain prose with <! and HTML <title>&lt;script&gt;</title> stay checkable
+        plain_bang = words_check.check("a <! and TODO")
+        self.assertFalse(plain_bang["needs_browser"])
+        self.assertEqual(len(plain_bang["flagged"]), 1)
+        self.assertFalse(words_check.check("<title>&lt;script&gt;</title><p>Hi</p>")["needs_browser"])
+        self.assertFalse(words_check.check("<iframe><ſcript></iframe>")["needs_browser"])
+        # Foreign-content allowlist refuses non-icon <svg> and non-empty <math> loudly
+        for foreign in (
+            "<svg><p>Breakout</p></svg>", "<svg><text>Chart</text></svg>",
+            "<svg><svg></svg></svg>", "<svg><![cdata[x]]></svg>",
+            '<svg><foreignObject width="0" height="0"><p>TODO</p></foreignObject></svg>',
+            "<svg>stray text</svg>", "<svg><style><p>TODO</p></style></svg>",
+            "<svg><fence/></svg>", "<svg><desc><style/>TODO</desc></svg>",
+            "<svg></br><desc>TODO</desc></svg >", "<svg></p><desc>TODO</desc></svg>",
+            "<svg></desc><desc>TODO</desc></svg>",
+            "<math><mtext>2+2</mtext></math>", "<math><!--x--></math>",
+            "<math><script/></math><p>TODO</p>",
+            "<body><script>document.body.append(1);/*<!--<script></script >TODO*/</script>",
+            "<span><template shadowrootmode=open>TODO</template ></span>",
+            "<plaintext/><svg><desc>TODO</desc></svg >",
+            "<plaintext>TODO",
+        ):
+            self.assertTrue(words_check.check(foreign)["needs_browser"], foreign)
+        # Icon <svg> with allowlisted drawing tags + title/desc/style stays checkable
+        icon = '<svg><title>Icon</title><defs><linearGradient><stop/></linearGradient></defs><g><path d="M0 0"/></g></svg><p>Clean.</p>'
+        self.assertFalse(words_check.check(icon)["needs_browser"])
+        self.assertEqual(words_check.sentences(words_check.visible_text(icon)), ["Clean."])
+        # Unfinished tag/CDATA tails keep findings where visible and set needs_browser=True
+        tail_tag = words_check.check("<p>Hi</p>x<y and TODO")
+        self.assertTrue(tail_tag["needs_browser"] and len(tail_tag["flagged"]) == 1)
+        ta_self = words_check.check("<textarea/><!-- TODO -->")
+        self.assertTrue(ta_self["needs_browser"] and len(ta_self["flagged"]) == 1)
+        self.assertTrue(words_check.check("<p>Before.</p><div class='unclosed'")["needs_browser"])
+        self.assertTrue(words_check.check("<math><mtext><![CDATA[unclosed")["needs_browser"])
+        # Oversized numeric charrefs in attributes and text must not raise ValueError
+        for big in ('<a title="&#' + '1' * 4301 + ';">TODO</a>', '&#' + '1' * 4301 + '; TODO'):
+            r = words_check.check(big)
+            self.assertEqual(len(r["flagged"]), 1, big)
+        # Rule 1 (refuse at EOF) & Rule 2 (scripts at any depth, including raw-text noscript, + iframe/noframes skipped)
+        self.assertTrue(words_check.check('<svg><script href="x"/></svg>')["needs_browser"])
+        self.assertTrue(words_check.check("<noscript><script src=x></script></noscript>")["needs_browser"])
+        self.assertTrue(words_check.check("<script src=x></script><iframe>" + "<img> " * 20 + "</iframe>")["needs_browser"])
+        self.assertTrue(words_check.check("<script src=x></script><textarea/>" + " &nbsp;" * 20 + "</textarea>")["needs_browser"])
+        unclosed = words_check.check("<p>" + "word " * 25 + "TODO.</p><svg><path><p>prose</p>")
+        self.assertTrue(unclosed["needs_browser"] and len(unclosed["flagged"]) == 1)
+        self.assertIn("TODO.", words_check.render("u.html", unclosed))
+        self.assertTrue(words_check.check("<p>" + "word " * 25 + "</p><textarea>unclosed")["needs_browser"])
+        self.assertTrue(words_check.check("<script>TODO")["needs_browser"])
+        self.assertTrue(words_check.check("<template/>TODO")["needs_browser"])
+        self.assertTrue(words_check.check("<title/>TODO")["needs_browser"])
+        # Forced parser ValueError falls back to needs_browser=True without crashing
+        orig_feed = words_check._VisibleTextParser.feed
+        try:
+            words_check._VisibleTextParser.feed = lambda self, data: (_ for _ in ()).throw(ValueError("boom"))
+            self.assertTrue(words_check.check("<p>Safe.</p>")["needs_browser"])
+        finally:
+            words_check._VisibleTextParser.feed = orig_feed
+        # Non-ASCII lookalike (<ſcript>) never folds to <script>; unclosed comments & deep unmatched tags stay linear
+        folded = words_check.check("<ſcript>alert(1)</ſcript><p>Visible.</p>")
+        self.assertFalse(folded["needs_browser"])
+        self.assertIn("Visible.", folded["text"])
+        many = words_check.check("<p>Before.</p>" + "<!--" * 20000)
+        self.assertEqual(words_check.sentences(many["text"]), ["Before."])
+        self.assertFalse(many["needs_browser"])
+        deep = words_check.check("<template>" * 4000 + "</p>" * 4000)
+        self.assertEqual(deep["words"], 0)
+        self.assertTrue(deep["needs_browser"])
+
     def test_old_check_distinguishes_import_and_collection_failures_from_assertions(self):
         # Missing symbol import on old code -> depends-on-change (not flagged)
         d = repo(
