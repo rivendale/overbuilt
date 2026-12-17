@@ -29,10 +29,16 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--base", default="main")
     b.add_argument("--samples", type=int, help="how many lines to break (default 5)")
     b.add_argument("--seed", type=int, default=0)
+    b.add_argument("--package-dir", help="run the test command from this repo-relative folder")
+    b.add_argument("--link", action="append", default=None, metavar="PATH",
+                   help="link an untracked folder (e.g. apps/api/node_modules) into the temporary checkout; repeatable (replaces config link_into_trees)")
     b.add_argument("command", nargs=argparse.REMAINDER, help="-- then the test command")
 
     o = sub.add_parser("old", parents=[common], help="do the tests this change touched fail on the old code?")
     o.add_argument("--base", default="main")
+    o.add_argument("--package-dir", help="run the test command from this repo-relative folder in both checkouts")
+    o.add_argument("--link", action="append", default=None, metavar="PATH",
+                   help="link an untracked folder (e.g. apps/api/node_modules) into both temporary checkouts; repeatable (replaces config link_into_trees)")
     o.add_argument("command", nargs=argparse.REMAINDER,
                    help="-- then the test command; a {tests} argument becomes the changed test files")
 
@@ -56,12 +62,13 @@ def main(argv: list[str] | None = None) -> int:
             text, flagged = tests_check.render(r), bool(r["flags"])
         elif a.cmd == "break":
             cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
-            r = break_check.run(a.base, cmd, cfg, samples=a.samples, seed=a.seed)
+            r = break_check.run(a.base, cmd, cfg, samples=a.samples, seed=a.seed,
+                                package_dir=a.package_dir, links=a.link)
             text = break_check.render(r)
             flagged = (r["unnoticed"] + r["timeout"] + r["unclear"]) > 0 or not r["results"]
         elif a.cmd == "old":
             cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
-            r = old_check.run(a.base, cmd, cfg)
+            r = old_check.run(a.base, cmd, cfg, package_dir=a.package_dir, links=a.link)
             text, flagged = old_check.render(r), old_check.flagged(r)
         elif a.cmd == "process":
             r = process_check.run(a.pr, a.repo, cfg)

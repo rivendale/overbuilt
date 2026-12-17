@@ -34,6 +34,8 @@ DEFAULTS = {
     ],
     "words_never_flag": [],
     "words_min_words": 20,
+    "package_dir": "",
+    "link_into_trees": [],
 }
 
 
@@ -97,6 +99,28 @@ def repo_root(cwd: str | Path = ".") -> Path:
     return Path(git(["rev-parse", "--show-toplevel"], cwd).strip())
 
 
+def clean_rel_path(value: str, label: str, allow_empty: bool = False) -> str:
+    """Validate and normalize a repo-relative path (no absolute paths, symlinks-out '..' or control chars)."""
+    if not isinstance(value, str) or "\x00" in value or _CTRL.search(value) or "\\" in value:
+        raise Fail(f"{label}: invalid path {value!r}")
+    trimmed = value.strip()
+    if trimmed in ("", "."):
+        if allow_empty:
+            return ""
+        raise Fail(f"{label}: path must name a subfolder inside the repository")
+    p = Path(trimmed)
+    if p.is_absolute() or trimmed.startswith("/") or (len(trimmed) >= 2 and trimmed[1] == ":"):
+        raise Fail(f"{label}: must be a repo-relative path ({safe_text(trimmed)})")
+    parts = [part for part in trimmed.split("/") if part not in ("", ".")]
+    if not parts:
+        if allow_empty:
+            return ""
+        raise Fail(f"{label}: path must name a subfolder inside the repository")
+    if any(part in ("..", ".git") for part in parts):
+        raise Fail(f"{label}: must stay inside the repository ({safe_text(trimmed)})")
+    return "/".join(parts)
+
+
 def load_config(root: str | Path = ".") -> dict:
     cfg = dict(DEFAULTS)
     f = Path(root) / ".overbuilt.toml"
@@ -119,6 +143,19 @@ def load_config(root: str | Path = ".") -> dict:
                     isinstance(v, str) and not _CTRL.search(v) and sum(ch.isalnum() for ch in v) >= 3
                     for v in value
                 )
+            elif key == "package_dir":
+                try:
+                    ok = isinstance(value, str) and clean_rel_path(value, key, allow_empty=True) is not None
+                except Fail:
+                    ok = False
+            elif key == "link_into_trees":
+                try:
+                    ok = isinstance(value, list) and all(
+                        isinstance(v, str) and bool(clean_rel_path(v, key, allow_empty=False))
+                        for v in value
+                    )
+                except Fail:
+                    ok = False
             elif isinstance(want, list):
                 ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
             elif isinstance(want, int):
@@ -143,6 +180,10 @@ def _shape(key: str) -> str:
         return "a list of exit codes from 1 to 125"
     if key == "words_never_flag":
         return "a list of phrases with at least 3 letters or digits and no control characters"
+    if key == "package_dir":
+        return "a repo-relative folder path (or empty string)"
+    if key == "link_into_trees":
+        return "a list of repo-relative folder paths"
     if isinstance(want, list):
         return "a list of strings"
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"

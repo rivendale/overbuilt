@@ -13,7 +13,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .break_check import Copy, _put, _run
+from .break_check import (
+    Copy, _mount_links, _put, _real_dir, _resolve_links, _resolve_package_dir, _run, _unmount_links,
+)
 from .common import NO_HOOKS, Fail, changed_files, clean_env, git, git_bytes, kind, merge_base, repo_root, safe_text
 
 PLACE = "{tests}"
@@ -21,30 +23,6 @@ PLACE = "{tests}"
 
 def _skip(why: str) -> dict:
     return {"outcome": "skipped", "why": why, "test_files": [], "not_copied": [], "tests_said": "", "left_behind": ""}
-
-
-def _real_dir(copy: Copy, directory: Path, make: bool) -> bool:
-    """True if every step from the copy's root down to directory is a real folder inside the copy.
-
-    The old code is someone's history: a step may be a link there, even one that leads
-    out of the copy. A link is never walked through and never created under; with make,
-    missing folders are created one step at a time, each only inside a checked parent.
-    """
-    at = copy.tree
-    try:
-        for part in directory.relative_to(copy.tree).parts:
-            at = at / part
-            if at.is_symlink():
-                return False
-            if not at.exists():
-                if not make or not copy.holds(at.parent):
-                    return False
-                at.mkdir()
-            elif not at.is_dir():
-                return False
-        return copy.holds(directory)
-    except (OSError, ValueError):
-        return False
 
 
 def _remove(trees: list[Path], tmp: Path, cwd: str | Path) -> str:
@@ -63,29 +41,44 @@ def _remove(trees: list[Path], tmp: Path, cwd: str | Path) -> str:
     return " ".join(str(t) for t in trees if str(t) in listed)
 
 
-def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".") -> dict:
+def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".",
+        package_dir: str | None = None, links: list[str] | None = None) -> dict:
     if not cmd:
         raise Fail("give the test command after --, for example: overbuilt old -- pytest -q {tests}")
-    tests = sorted(new for _, new in changed_files(base, cwd) if kind(new, cfg) == "test")
-    if not tests:
-        return _skip("this change touches no test file")
-    mb = merge_base(base, cwd)
     root = repo_root(cwd)
+    inside, explicit_pkg = _resolve_package_dir(cwd, root, package_dir, cfg)
+    tests = sorted(new for _, new in changed_files(base, cwd) if kind(new, cfg) == "test")
+    if explicit_pkg:
+        pkg_prefix = inside.as_posix() + "/"
+        tests = [p for p in tests if p.startswith(pkg_prefix)]
+    if not tests:
+        why = f"this change touches no test file under {inside.as_posix()}" if explicit_pkg else "this change touches no test file"
+        return _skip(why)
+    mb = merge_base(base, cwd)
     # Every path the change touched, deleted files and the old side of a rename included.
-    touched = git_bytes(["diff", "--name-only", "-z", "--no-renames", mb, "HEAD"], root)
-    if not any(kind(p, cfg) == "code" for p in touched.decode("utf-8", "surrogateescape").split("\0") if p):
-        return _skip("this change touches no code file, so there is no old code to compare with")
-    inside = Path(cwd).resolve().relative_to(root.resolve())
+    touched = [p for p in git_bytes(["diff", "--name-only", "-z", "--no-renames", mb, "HEAD"], root)
+               .decode("utf-8", "surrogateescape").split("\0") if p]
+    if explicit_pkg:
+        pkg_prefix = inside.as_posix() + "/"
+        touched = [p for p in touched if p.startswith(pkg_prefix)]
+    if not any(kind(p, cfg) == "code" for p in touched):
+        why = (f"this change touches no code file under {inside.as_posix()}, so there is no old code to compare with"
+               if explicit_pkg else "this change touches no code file, so there is no old code to compare with")
+        return _skip(why)
+    resolved_links = _resolve_links(root, links, cfg, ("HEAD", mb))
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     trees = [tmp / "new", tmp / "old"]
+    mounted: list[Path] = []
     try:
-        r = _measure(cmd, cfg, cwd, root, mb, inside, tests, trees)
+        r = _measure(cmd, cfg, cwd, root, mb, inside, tests, trees, resolved_links, mounted)
     except BaseException as e:
+        _unmount_links(mounted)
         left = _remove(trees, tmp, cwd)
         if left and isinstance(e, Fail):
             raise Fail(f"{e}; a temporary worktree could not be removed: git worktree remove --force {left}") from None
         raise
+    _unmount_links(mounted)
     r["left_behind"] = _remove(trees, tmp, cwd)
     return r
 
@@ -112,7 +105,8 @@ def _links(commit: str, root: Path) -> dict[bytes, bytes]:
 
 
 def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, inside: Path,
-             tests: list[str], trees: list[Path]) -> dict:
+             tests: list[str], trees: list[Path], resolved_links: list[tuple[Path, Path]],
+             mounted: list[Path]) -> dict:
     new_tree, old_tree = trees
     timeout = int(cfg["break_timeout"])
     codes = list(cfg.get("break_fail_codes") or [])
@@ -131,6 +125,10 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
         if out := _link_out(c, commit, root):
             return dict(_skip(f"{name} tracks a link that leads out of the repository ({out}); not run"),
                         not_copied=not_copied)
+    here = old_tree / inside
+    if not _real_dir(new, new_tree / inside, make=False) or not _real_dir(copy, here, make=False):
+        return dict(_skip("the folder you ran from is not a real folder in both the change and the old code"),
+                    not_copied=not_copied)
     # Only a regular file is copied, never a link or a submodule. The files are taken as the checkout of the change wrote them (line endings and filters
     # applied), so both runs see the same bytes; the same list goes to both runs.
     copied: list[str] = []
@@ -146,10 +144,8 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
         (copied if ok else not_copied).append(path)
     if not copied:
         return dict(_skip("no changed test file could be put on the old code"), not_copied=not_copied)
-    here = old_tree / inside
-    if not _real_dir(new, new_tree / inside, make=False) or not _real_dir(copy, here, make=False):
-        return dict(_skip("the folder you ran from is not a real folder in both the change and the old code"),
-                    not_copied=not_copied)
+    _mount_links(new, resolved_links, mounted)
+    _mount_links(copy, resolved_links, mounted)
     # The command has to pass on the change itself, or a failure on the old code says nothing.
     state, said = _run(_fill(cmd, copied, new_tree, new_tree / inside), new_tree / inside, timeout, codes)
     if state != "pass":

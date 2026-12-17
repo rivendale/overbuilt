@@ -71,6 +71,19 @@ changed test files; leave it out and the whole command runs as written. The comm
 the change itself, where it has to pass, then on the old code, each within `break_timeout`. It skips,
 saying why, when the change touches no test file or no code file.
 
+In a monorepo or workspace, pass `--package-dir` so `old` and `break` run inside the sub-package (passing
+`{tests}` paths relative to it) and repeat `--link` for untracked dependency folders that are not in git:
+
+```sh
+# pnpm / npm workspace
+overbuilt old --base main --package-dir apps/api \
+  --link node_modules --link apps/api/node_modules \
+  -- ./node_modules/.bin/vitest run {tests}
+
+# Cargo workspace (share CARGO_TARGET_DIR so temporary checkouts do not rebuild dependencies)
+CARGO_TARGET_DIR="$PWD/target" overbuilt break --base main --package-dir crates/core -- cargo test
+```
+
 ```sh
 overbuilt process 482
 ```
@@ -175,6 +188,8 @@ words_never_flag = [                 # required phrases `words` never flags (cas
   "not investment advice", "member fdic", "privacy policy", "last updated",
 ]
 words_min_words = 20                 # below this on a script-drawn HTML page, `words` says it needs a browser
+package_dir = ""                     # optional repo-relative folder for `old` and `break` in a monorepo
+link_into_trees = []                 # untracked folders (e.g. ["apps/api/node_modules"]) to symlink into temp checkouts
 test_globs = ["tests/*", "*_test.*"] # what counts as a test file; see common.py for the defaults
 ```
 

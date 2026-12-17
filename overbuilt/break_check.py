@@ -17,7 +17,7 @@ import tempfile
 import tokenize
 from pathlib import Path
 
-from .common import NO_HOOKS, Fail, added_lines, clean_env, git, git_bytes, kind, repo_root, safe_text
+from .common import NO_HOOKS, Fail, added_lines, clean_env, clean_rel_path, git, git_bytes, kind, repo_root, safe_text
 
 # (pattern, replacement). The first that matches a line is used.
 FLIPS = [
@@ -221,15 +221,122 @@ def _put(copy: Copy, path: str, data: bytes, mode: int) -> None:
         raise Fail(f"could not write {path} in the temporary copy: {e}") from None
 
 
+def _real_dir(copy: Copy, directory: Path, make: bool) -> bool:
+    """True if every step from the copy's root down to directory is a real folder inside the copy."""
+    at = copy.tree
+    try:
+        for part in directory.relative_to(copy.tree).parts:
+            at = at / part
+            if at.is_symlink():
+                return False
+            if not at.exists():
+                if not make or not copy.holds(at.parent):
+                    return False
+                at.mkdir()
+            elif not at.is_dir():
+                return False
+        return copy.holds(directory)
+    except (OSError, ValueError):
+        return False
+
+
+def _resolve_package_dir(cwd: str | Path, root: Path, package_dir: str | None, cfg: dict) -> tuple[Path, bool]:
+    """Return (repo-relative working folder, explicit_package_dir)."""
+    raw = package_dir if package_dir is not None else str(cfg.get("package_dir") or "")
+    cleaned = clean_rel_path(raw, "package_dir", allow_empty=True)
+    if cleaned:
+        return Path(cleaned), True
+    return Path(cwd).resolve().relative_to(root.resolve()), False
+
+
+def _is_tracked_or_nested(rel: str, commits: tuple[str, ...], root: Path) -> bool:
+    """True if rel (or anything under it, or any file along its path) is tracked in any commit."""
+    prefix = rel + "/"
+    parents = []
+    parts = rel.split("/")
+    for i in range(1, len(parts)):
+        parents.append("/".join(parts[:i]))
+    for commit in commits:
+        out = git_bytes(["ls-tree", "-r", "-z", commit], root)
+        for row in out.split(b"\0"):
+            if not row:
+                continue
+            _, _, name = row.partition(b"\t")
+            p = name.decode("utf-8", "surrogateescape")
+            if p == rel or p.startswith(prefix) or p in parents:
+                return True
+    return False
+
+
+def _resolve_links(root: Path, links: list[str] | None, cfg: dict, commits: tuple[str, ...]) -> list[tuple[Path, Path]]:
+    """Validate user-named untracked folders in the caller's checkout for symlinking into worktrees.
+
+    CLI --link entries (when given) replace config link_into_trees, matching --package-dir precedence.
+    """
+    source_links = links if links is not None else (cfg.get("link_into_trees") or [])
+    combined: list[str] = []
+    for raw in source_links:
+        cleaned = clean_rel_path(raw, "--link", allow_empty=False)
+        if cleaned not in combined:
+            combined.append(cleaned)
+    if not combined:
+        return []
+    for i, a in enumerate(combined):
+        for b in combined[i + 1:]:
+            if a.startswith(b + "/") or b.startswith(a + "/"):
+                raise Fail(f"--link paths cannot overlap: {safe_text(a)} and {safe_text(b)}")
+    root_real = root.resolve()
+    resolved: list[tuple[Path, Path]] = []
+    for rel in combined:
+        if _is_tracked_or_nested(rel, commits, root):
+            raise Fail(f"--link refuses tracked path ({safe_text(rel)}); only untracked folders may be linked")
+        at = root_real
+        for part in rel.split("/"):
+            at = at / part
+            if at.is_symlink():
+                raise Fail(f"--link refuses symlinked path ({safe_text(rel)})")
+        if not at.is_dir() or not at.resolve().is_relative_to(root_real):
+            raise Fail(f"--link folder does not exist in this checkout: {safe_text(rel)}")
+        resolved.append((Path(rel), at.resolve()))
+    return resolved
+
+
+def _mount_links(copy: Copy, resolved_links: list[tuple[Path, Path]], mounted: list[Path]) -> None:
+    """Create symlinks for validated untracked folders inside a temporary worktree, recording each immediately."""
+    for rel, src in resolved_links:
+        dst = copy.tree / rel
+        if not _real_dir(copy, dst.parent, make=False):
+            raise Fail(f"--link parent folder is missing or a link in temporary checkout: {safe_text(str(rel))}")
+        if dst.exists() or dst.is_symlink():
+            raise Fail(f"--link target already exists in temporary checkout: {safe_text(str(rel))}")
+        try:
+            os.symlink(src, dst, target_is_directory=True)
+        except OSError as e:
+            raise Fail(f"could not link {safe_text(str(rel))}: {e}") from None
+        mounted.append(dst)
+
+
+def _unmount_links(mounted: list[Path]) -> None:
+    for dst in mounted:
+        try:
+            if dst.is_symlink():
+                dst.unlink()
+        except OSError:
+            pass
+
+
 def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: int | None = None,
-        seed: int = 0) -> dict:
+        seed: int = 0, package_dir: str | None = None, links: list[str] | None = None) -> dict:
     if not cmd:
         raise Fail("give the test command after --, for example: overbuilt break -- pytest -q")
     root = repo_root(cwd)
+    inside, explicit_pkg = _resolve_package_dir(cwd, root, package_dir, cfg)
+    pkg_prefix = inside.as_posix() + "/" if explicit_pkg else ""
+    resolved_links = _resolve_links(root, links, cfg, ("HEAD",))
     added = added_lines(base, cwd)
     candidates = []
     for p, rows in sorted(added.items()):
-        if not rows or kind(p, cfg) != "code":
+        if not rows or kind(p, cfg) != "code" or (pkg_prefix and not p.startswith(pkg_prefix)):
             continue
         prose: set[int] = set()
         if p.lower().endswith((".py", *SLASH_COMMENT)):
@@ -249,12 +356,15 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     tree = tmp / "tree"
+    mounted: list[Path] = []
     results = []
     try:
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
         copy = Copy(tree)
-        # Run from the same place inside the copy as the user stood in the repository.
-        here = tree / Path(cwd).resolve().relative_to(root.resolve())
+        here = tree / inside
+        if not _real_dir(copy, here, make=False):
+            raise Fail(f"package folder does not exist in HEAD: {safe_text(str(inside))}")
+        _mount_links(copy, resolved_links, mounted)
         state, said = _run(cmd, here, timeout, codes)
         if state != "pass":
             raise Fail("the test command does not pass on the unchanged commit "
@@ -288,6 +398,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
                         r["outcome"] = "unclear"
                         r["tests_said"] = "the unchanged code no longer passed afterwards: " + said
     finally:
+        _unmount_links(mounted)
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
                        env=clean_env())
         shutil.rmtree(tmp, ignore_errors=True)

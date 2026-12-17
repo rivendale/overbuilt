@@ -682,6 +682,53 @@ class Tests(unittest.TestCase):
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
 
+    def test_old_and_break_support_monorepo_package_dir_and_untracked_links(self):
+        # Monorepo sub-package: runner & deps live in untracked apps/api/node_modules; sibling test ignored
+        base_files = {
+            "apps/api/calc.py": "def price(n):\n    return n\n",
+            "apps/api/tests/test_calc.py": "from calc import price\nimport dep\nassert price(2) == 2 and dep.OK\n",
+            "apps/web/tests/test_web.py": "assert True\n",
+        }
+        head_files = {
+            "apps/api/calc.py": "def price(n):\n    return n + 1 if n >= 10 else n\n",
+            "apps/api/tests/test_calc.py": "from calc import price\nimport dep\nassert price(10) == 11 and dep.OK\n",
+            "apps/web/other.py": "def flag(x):\n    return x == 1\n",
+            "apps/web/tests/test_web.py": "assert 1 == 1\n",
+            "apps/newpkg/mod.py": "def f(x):\n    return x == 1\n",
+            "apps/newpkg/tests/test_mod.py": "assert True\n",
+        }
+        d = repo(base_files, head_files)
+        nm = d / "apps/api/node_modules"
+        nm.mkdir()
+        (nm / "dep.py").write_text("OK = True\n")
+        runner = [sys.executable, "-c",
+                  "import pathlib, runpy, sys; sys.path[:0] = ['.', 'node_modules']; "
+                  "assert pathlib.Path.cwd().name == 'api'; "
+                  "assert sys.argv[1:] == ['./tests/test_calc.py'], sys.argv; "
+                  "runpy.run_path(sys.argv[1])", "{tests}"]
+        r_old = old_check.run("main", runner, DEFAULTS, cwd=d,
+                              package_dir="apps/api", links=["apps/api/node_modules"])
+        self.assertEqual(r_old["outcome"], "noticed", r_old)
+        self.assertEqual(r_old["test_files"], ["apps/api/tests/test_calc.py"])
+        self.assertTrue((nm / "dep.py").is_file(), "untracked linked folder must stay intact after cleanup")
+        # New package missing in base commit skips cleanly before copying tests
+        r_new = old_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, cwd=d, package_dir="apps/newpkg")
+        self.assertEqual(r_new["outcome"], "skipped", r_new)
+        # Config-driven break_check scopes candidates to apps/api (ignoring apps/web/other.py & apps/newpkg/mod.py)
+        cfg = dict(DEFAULTS, package_dir="apps/api", link_into_trees=["apps/api/node_modules"])
+        b_cmd = [sys.executable, "-c",
+                 "import sys, runpy; sys.path[:0] = ['.', 'node_modules']; runpy.run_path('tests/test_calc.py')"]
+        r_brk = break_check.run("main", b_cmd, cfg, cwd=d, samples=5)
+        self.assertEqual((r_brk["candidates"], r_brk["noticed"], r_brk["unnoticed"]), (1, 1, 0), r_brk)
+        # Refuse tracked paths, .git, escaping paths, symlinks, overlapping links, and missing dirs
+        ext = Path(tempfile.mkdtemp(prefix="overbuilt-ext-"))
+        MADE.append(ext)
+        (d / "apps/api/ext_link").symlink_to(ext)
+        for bad_links in (["apps/api/tests"], [".git"], ["../outside"], ["/etc"], ["apps/api/ext_link"],
+                          ["apps/api/missing"], ["apps/api", "apps/api/node_modules"]):
+            with self.assertRaises(Fail, msg=str(bad_links)):
+                old_check.run("main", runner, DEFAULTS, cwd=d, package_dir="apps/api", links=bad_links)
+
 
 if __name__ == "__main__":
     unittest.main()
