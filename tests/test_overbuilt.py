@@ -707,17 +707,26 @@ class Tests(unittest.TestCase):
         r2 = old_check.run("main", [sys.executable, "-m", "unittest", "tests/test_mod.py"], DEFAULTS, d2)
         self.assertEqual(r2["outcome"], "noticed", r2)
         self.assertIn("FAIL:", r2["tests_said"])
-        # Runner marker classification (pytest exit 2, vitest/jest, cargo, go, strict exit-3 guard, body failure)
+        # Runner marker classification (anchored summaries, body errors, strict exit-code guard, linear time)
         for state, code, raw, want in (
             ("unclear", 2, "____ ERROR collecting tests/test_x.py ____\nE   ImportError: cannot import name 'foo'\n!!!!!!!! Interrupted: 1 error during collection !!!!!!!!\n", "depends-on-change"),
+            ("unclear", 2, "WARNING: ERROR collecting metrics\nKeyboardInterrupt\n", "unclear"),
             ("fail", 1, "FAIL src/a.test.ts\nTest Suites: 1 failed, 1 total\nTests: 0 total\nCannot find package './new'\n", "depends-on-change"),
             ("unclear", 101, "error[E0425]: cannot find function `new_fn`\nerror: could not compile `app`\n", "depends-on-change"),
             ("unclear", 2, "FAIL\tpkg/api [build failed]\n", "depends-on-change"),
             ("unclear", 3, "ImportError: failed to load runner plugin\n", "unclear"),
+            ("fail", 3, "ImportError: failed to load runner plugin\n", "noticed"),
+            ("fail", 1, "Failed to load runner configuration\n", "noticed"),
+            ("fail", 1, "ERROR: test_lazy (tests.test_mod.T)\nImportError: boom\nRan 1 test in 0.001s\nFAILED (errors=1)\n", "noticed"),
             ("fail", 1, "FAILED tests/test_a.py::test_x - AssertionError: 1 != 2\n=== 1 failed in 0.02s ===\n", "noticed"),
         ):
             got, _ = old_check._classify_old_failure(state, code, raw, "fallback")
             self.assertEqual(got, want, raw)
+        import time
+        t0 = time.monotonic()
+        got_big, _ = old_check._classify_old_failure("fail", 1, "\n" * 100000 + "AssertionError: boom\n", "fallback")
+        self.assertEqual(got_big, "noticed")
+        self.assertLess(time.monotonic() - t0, 0.5, "classification must stay linear on blank lines")
 
 
 if __name__ == "__main__":

@@ -19,74 +19,88 @@ from .common import NO_HOOKS, Fail, changed_files, clean_env, git, git_bytes, ki
 
 PLACE = "{tests}"
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Single-line patterns matched against stripped lines (no re.M, no ^\s* backtracking across newlines).
 _TEST_BODY_FAILED = re.compile(
-    r"(?:^\s*FAIL:\s|^\s*FAILED\s+\S+::|^\s*---\s+FAIL:|"
-    r"^\s*test\s+\S+\s+\.\.\.\s+FAILED\b|^\s*test result:\s+FAILED\b|"
-    r"^\s*Tests:\s+.*\b[1-9]\d*\s+failed\b|^\s*=+\s+[1-9]\d*\s+failed\b)",
-    re.M,
+    r"^(?:FAIL:\s|ERROR:\s+test|FAILED\s+\(|FAILED\s+\S+::|---\s+FAIL:|"
+    r"test\s+\S+\s+\.\.\.\s+FAILED\b|test result:\s+FAILED\b|"
+    r"Tests:\s+.*\b[1-9]\d*\s+failed\b|=+\s+[1-9]\d*\s+failed\b)"
 )
-_PYTEST_COLLECT_RE = re.compile(
-    r"(?:(?:^|[\s_])ERROR collecting\b|\bInterrupted:\s+\d+\s+errors?\s+during\s+collection\b)",
-    re.M,
+_PYTEST_COLLECT_HDR = re.compile(r"^(?:_+\s+)?ERROR collecting\s+")
+_PYTEST_INTERRUPTED = re.compile(r"^(?:!+\s+)?Interrupted:\s+\d+\s+errors?\s+during\s+collection\b")
+_PYTEST_ERR_SUMMARY = re.compile(r"^=+\s+\d+\s+errors?\s+in\s+")
+_CARGO_COMPILE_SUMMARY = re.compile(r"^error:\s+could not compile\b")
+_GO_BUILD_SUMMARY = re.compile(r"^FAIL\s+\S+\s+\[(?:build|setup) failed\]$")
+_UNITTEST_LOAD_ERR = re.compile(r"^(?:Failed to import test module:|ERROR:\s+\S+\s+\(unittest\.loader\._FailedTest\b)")
+_JS_SUITE_ERR = re.compile(
+    r"^(?:Test suite failed to run\b|FAIL\s+\S+)"
 )
-_CARGO_COMPILE_RE = re.compile(r"(?:^\s*error\[E\d+\]:|^\s*error:\s+could not compile\b)", re.M)
-_GO_BUILD_RE = re.compile(r"\[(?:build|setup) failed\]")
-_PRE_RUN_RE = re.compile(
-    r"(?:^\s*(?:E\s+)?(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError):|"
-    r"(?:^|[\s_])ERROR collecting\b|\bInterrupted:\s+\d+\s+errors?\s+during\s+collection\b|"
-    r"^\s*Failed to import test module:|unittest\.loader\._FailedTest\b|"
-    r"Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
-    r"Failed to resolve import\b|Failed to load\b|Test suite failed to run\b|"
-    r"^\s*error\[E\d+\]:|^\s*error:\s+could not compile\b|\[(?:build|setup) failed\]|\bTS\d{4}:)",
-    re.M,
+_JS_IMPORT_ERR = re.compile(
+    r"(?:Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
+    r"Failed to resolve import\b|\bTS\d{4}:)"
+)
+_PRE_DETAIL_RE = re.compile(
+    r"^(?:(?:E[ \t]+)?(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError):|"
+    r"(?:_+[ \t]+)?ERROR collecting\s+|(?:!+[ \t]+)?Interrupted:\s+\d+\s+errors?\s+during\s+collection\b|"
+    r"Failed to import test module:|error\[E\d+\]:|error:\s+could not compile\b|"
+    r"FAIL\s+\S+\s+\[(?:build|setup) failed\]$)|"
+    r"(?:Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
+    r"Failed to resolve import\b|Test suite failed to run\b|\bTS\d{4}:)"
 )
 _FAIL_LINE_RE = re.compile(
-    r"(?:^\s*(?:FAILED|FAIL[:\s]|ERROR:|E\s+|●\s+|AssertionError|ModuleNotFoundError|"
+    r"^(?:FAILED|FAIL[:\s]|ERROR:|E[ \t]+|●[ \t]+|AssertionError|ModuleNotFoundError|"
     r"ImportError|SyntaxError|IndentationError|---\s+FAIL:|error\[E\d+\]:|"
-    r"Failed to import test module:)|(?:^|[\s_])ERROR collecting\b|"
-    r"Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
-    r"Failed to resolve import\b|Failed to load\b|Test suite failed to run\b|"
-    r"\[(?:build|setup) failed\]|\bAssertionError:|\bexpect\s*\(|\bpanicked at\b|\bTS\d{4}:)",
+    r"Failed to import test module:|(?:_+[ \t]+)?ERROR collecting\s+)|"
+    r"(?:Cannot find (?:module|package)\b|Cannot resolve dependency\b|ERR_MODULE_NOT_FOUND|"
+    r"Failed to resolve import\b|Test suite failed to run\b|"
+    r"\bAssertionError:|\bexpect\s*\(|\bpanicked at\b|\bTS\d{4}:)"
 )
 
 
-def _first_failing_line(clean: str, fallback: str, prefer_pre: bool = False) -> str:
-    rx = _PRE_RUN_RE if prefer_pre else _FAIL_LINE_RE
-    first = ""
-    for ln in clean.splitlines():
-        s = ln.strip()
-        if s and rx.search(s):
-            if prefer_pre and "unittest.loader._FailedTest" in s:
-                first = first or s[:160]
-                continue
+def _first_failing_line(lines: list[str], fallback: str, prefer_pre: bool = False) -> str:
+    rx = _PRE_DETAIL_RE if prefer_pre else _FAIL_LINE_RE
+    for s in lines:
+        if rx.search(s):
             return s[:160]
-    if first:
-        return first
     if not prefer_pre:
-        for ln in clean.splitlines():
-            s = ln.strip()
-            if s and re.search(r"\b(?:fail(?:ed|ure)?|error|exception)\b", s, re.I):
+        for s in lines:
+            if re.search(r"\b(?:fail(?:ed|ure)?|error|exception)\b", s, re.I):
                 return s[:160]
     return fallback
 
 
-def _unclear_pre_run_match(code: int, clean: str) -> bool:
-    """Only promote recognized runner pre-run exit codes (never generic plugin/runtime crashes)."""
-    return (
-        (code == 2 and (bool(_PYTEST_COLLECT_RE.search(clean)) or bool(_GO_BUILD_RE.search(clean))))
-        or (code == 101 and bool(_CARGO_COMPILE_RE.search(clean)))
-    )
+def _is_body_fail_line(s: str, is_unittest_load: bool) -> bool:
+    if "unittest.loader._FailedTest" in s:
+        return False
+    if s.startswith("FAILED ("):
+        return (not is_unittest_load) or ("failures=" in s)
+    return bool(_TEST_BODY_FAILED.search(s))
 
 
 def _classify_old_failure(state: str, code: int, raw: str, fallback: str) -> tuple[str, str]:
     clean = _ANSI.sub("", raw)
-    has_body_fail = bool(_TEST_BODY_FAILED.search(clean))
+    lines = [s for ln in clean.splitlines() if (s := ln.strip())]
+    is_unittest_load = code == 1 and any(
+        _UNITTEST_LOAD_ERR.search(s) or "unittest.loader._FailedTest" in s for s in lines
+    )
+    has_body_fail = any(_is_body_fail_line(s, is_unittest_load) for s in lines)
+    saw_pytest_hdr = any(_PYTEST_COLLECT_HDR.search(s) for s in lines)
+    is_pytest_collect = code == 2 and (
+        any(_PYTEST_INTERRUPTED.search(s) for s in lines)
+        or (saw_pytest_hdr and any(_PYTEST_ERR_SUMMARY.search(s) for s in lines))
+    )
+    is_cargo_compile = code == 101 and any(_CARGO_COMPILE_SUMMARY.search(s) for s in lines)
+    is_go_build = code == 2 and any(_GO_BUILD_SUMMARY.search(s) for s in lines)
+    if state == "unclear":
+        if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build):
+            return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
+        return state, fallback
     if state == "fail":
-        if bool(_PRE_RUN_RE.search(clean)) and not has_body_fail:
-            return "depends-on-change", _first_failing_line(clean, fallback, prefer_pre=True)
-        return "noticed", _first_failing_line(clean, fallback, prefer_pre=False)
-    if state == "unclear" and not has_body_fail and _unclear_pre_run_match(code, clean):
-        return "depends-on-change", _first_failing_line(clean, fallback, prefer_pre=True)
+        is_js_load = code == 1 and any(_JS_SUITE_ERR.search(s) for s in lines) and any(
+            _JS_IMPORT_ERR.search(s) for s in lines
+        )
+        if not has_body_fail and (is_pytest_collect or is_cargo_compile or is_go_build or is_unittest_load or is_js_load):
+            return "depends-on-change", _first_failing_line(lines, fallback, prefer_pre=True)
+        return "noticed", _first_failing_line(lines, fallback, prefer_pre=False)
     return state, fallback
 
 
