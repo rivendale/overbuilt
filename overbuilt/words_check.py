@@ -61,46 +61,74 @@ JUDGE_PROMPT = (
 )
 
 
-_SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template", "head", "title"})
+_SKIP_TAGS = frozenset({
+    "script", "style", "noscript", "svg", "template", "head", "title",
+    "iframe", "noembed", "noframes",
+})
 _HEAD_TAGS = frozenset({
     "base", "basefont", "bgsound", "link", "meta",
     "noframes", "noscript", "script", "style", "template", "title",
 })
-_RAW_TEXT_TAGS = frozenset({"script", "style"})
+_RAW_TEXT_TAGS = frozenset({"script", "style", "noscript", "iframe", "noembed", "noframes"})
 _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
+_LONG_CHARREF = re.compile(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}))(;?)")
+
+
+def _clamp_charref(m: re.Match[str]) -> str:
+    prefix = m.group(1) or ""
+    digits = m.group(2) if prefix else m.group(3)
+    semi = m.group(4)
+    trimmed = digits.lstrip("0") or "0"
+    if (prefix and len(trimmed) > 6) or (not prefix and len(trimmed) > 7):
+        return "\ufffd"
+    return f"&#{prefix}{trimmed}{semi}"
+
+
+def _safe_charrefs(source: str) -> str:
+    return _LONG_CHARREF.sub(_clamp_charref, source) if "&#" in source else source
 
 
 class _VisibleTextParser(HTMLParser):
     """Single-pass HTML-to-visible-text extractor using stdlib html.parser.
 
     Contract:
-    - Skips script/style (in HTMLParser CDATA mode; self-closing <script/> and
-      <style/> also enter raw-text mode per HTML5) and noscript/svg/template/head/title
-      via an O(1)-lookup nesting stack; self-closing non-raw tags (e.g. <svg/>) do
-      not push onto the stack.
-    - An unclosed <head> closes implicitly on any non-head element or non-whitespace
-      text node (matching HTML5 omitted </head> and <body>).
-    - Standard comments, HTML5 abrupt-closing short comments (<!-->, <!--->), and
-      unterminated comments at EOF are consumed as comments (never setting script/shell).
+    - Skips script, style, noscript, iframe, noembed, noframes (all in CDATA raw-text
+      mode; self-closing forms outside foreign svg/math also enter CDATA mode) and
+      svg, template, head, title via an O(1)-lookup nesting stack.
+    - Self-closing tags inside foreign <svg>/<math> (e.g. <svg/>, <math><script/></math>)
+      do not enter raw-text mode or push onto the skip stack.
+    - saw_script is set on <script> at any depth (including inside <svg>/<math>).
+    - An unclosed <head> closes implicitly on any non-head element or non-whitespace text.
+    - Standard comments, HTML5 short comments (<!-->, <!--->), unterminated comments at
+      EOF, and <![CDATA[ outside <svg>/<math> (ending at the first '>') are consumed as
+      comments without setting script/shell flags.
+    - If feed()+close() ends with a non-empty skip stack, active CDATA mode, or a
+      ValueError, incomplete is set so check() reports needs_browser=True regardless of
+      word count while keeping any findings already made.
     - Plain text with no completed HTML markup (e.g. "x<y and TODO") is returned intact;
-      inside HTML documents, unterminated start tags at EOF emit no visible text.
-    - Non-ASCII tag lookalikes (e.g. <ſcript>) are not ASCII tags and never fold to
-      <script>; character references are decoded once (convert_charrefs=True).
+      oversized numeric character references are clamped to U+FFFD so parsing cannot
+      raise Python's int-string-digit ValueError.
     """
+
+    CDATA_CONTENT_ELEMENTS = ("script", "style", "noscript", "xmp", "iframe", "noembed", "noframes")
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
+        self._math_depth = 0
         self.parts: list[tuple[bool, str]] = []  # (is_block_break, text)
         self.has_block = False
         self.saw_markup = False
         self.saw_script = False
         self.saw_shell = False
+
+    def _in_foreign(self) -> bool:
+        return bool(self._skip_counts.get("svg") or self._math_depth)
 
     def _push_skip(self, tag: str) -> None:
         if not self.skip_stack:
@@ -129,7 +157,7 @@ class _VisibleTextParser(HTMLParser):
             self.parts.append((False, " "))
 
     def _note_tags(self, tag: str) -> None:
-        if tag == "script" and (not self.skip_stack or self.skip_stack == ["head"]):
+        if tag == "script":
             self.saw_script = True
         if tag in _SHELL_TAGS and (not self.skip_stack or self.skip_stack == ["head"]):
             self.saw_shell = True
@@ -139,6 +167,8 @@ class _VisibleTextParser(HTMLParser):
         if tag not in _HEAD_TAGS:
             self._close_implicit_head()
         self._note_tags(tag)
+        if tag == "math":
+            self._math_depth += 1
         if tag in _SKIP_TAGS:
             self._push_skip(tag)
             return
@@ -146,11 +176,11 @@ class _VisibleTextParser(HTMLParser):
             self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _RAW_TEXT_TAGS and not self._skip_counts.get("svg"):
-            # HTML5 ignores '/' on <script/> and <style/> outside foreign <svg> elements;
-            # keep scanning in CDATA mode until the matching end tag.
+        if tag in _SKIP_TAGS and tag != "svg" and not self._in_foreign():
+            # HTML5 ignores '/' on non-void HTML skipped elements outside foreign <svg>/<math>.
             self.handle_starttag(tag, attrs)
-            self.set_cdata_mode(tag)
+            if tag in _RAW_TEXT_TAGS or tag == "title":
+                self.set_cdata_mode(tag)
             return
         self.saw_markup = True
         if tag not in _HEAD_TAGS:
@@ -164,6 +194,8 @@ class _VisibleTextParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         self.saw_markup = True
+        if tag == "math" and self._math_depth > 0:
+            self._math_depth -= 1
         if self.skip_stack:
             if self._skip_counts.get(tag):
                 while self.skip_stack:
@@ -188,6 +220,16 @@ class _VisibleTextParser(HTMLParser):
     def handle_decl(self, decl: str) -> None:
         self.saw_markup = True
 
+    def parse_html_declaration(self, i: int) -> int:
+        # Outside foreign <svg>/<math>, HTML5 treats <![CDATA[ as a bogus comment ending at '>'.
+        if not self._in_foreign() and self.rawdata[i:i + 9].upper() == "<![CDATA[":
+            gt = self.rawdata.find(">", i + 2)
+            if gt < 0:
+                return -1
+            self.handle_comment(self.rawdata[i + 2:gt])
+            return gt + 1
+        return super().parse_html_declaration(i)
+
     def parse_comment(self, i: int, report: int = 1) -> int:
         # HTML5 abrupt-closing empty comments (<!--> and <!--->) must close immediately
         # before Python's stdlib searches ahead for a later '-->'.
@@ -202,17 +244,28 @@ class _VisibleTextParser(HTMLParser):
         return super().parse_comment(i, report)
 
 
-def _extract(source: str) -> tuple[str, bool, bool]:
+def _extract(source: str) -> tuple[str, bool, bool, bool]:
+    safe = _safe_charrefs(source)
     parser = _VisibleTextParser()
-    parser.feed(source)
-    parser.close()
-    if not parser.saw_markup:
-        return re.sub(r"[ \t\r\f\v]+", " ", html.unescape(source)), False, False
+    parse_failed = False
+    try:
+        parser.feed(safe)
+        parser.close()
+    except ValueError:
+        parse_failed = True
+    incomplete = parse_failed or bool(parser.skip_stack) or (parser.cdata_elem is not None)
+    if not parser.saw_markup and not parse_failed:
+        try:
+            plain = html.unescape(safe)
+        except ValueError:
+            plain = safe
+            incomplete = True
+        return re.sub(r"[ \t\r\f\v]+", " ", plain), False, False, incomplete
     if parser.has_block:
         text = "".join(s if is_blk else re.sub(r"[\r\n]+", " ", s) for is_blk, s in parser.parts)
     else:
         text = "".join(s for _, s in parser.parts)
-    return re.sub(r"[ \t\r\f\v]+", " ", text), parser.saw_script, parser.saw_shell
+    return re.sub(r"[ \t\r\f\v]+", " ", text), parser.saw_script, parser.saw_shell, incomplete
 
 
 def visible_text(source: str) -> str:
@@ -286,7 +339,7 @@ def _norm(text: str) -> str:
 
 
 def check(source: str, never_flag: list[str] | None = None, min_words: int = 20) -> dict:
-    text, saw_script, saw_shell = _extract(source)
+    text, saw_script, saw_shell, incomplete = _extract(source)
     sents = sentences(text)
     keep = [_norm(p) for p in (never_flag or []) if isinstance(p, str) and sum(ch.isalnum() for ch in p) >= 3]
     found = []
@@ -304,12 +357,12 @@ def check(source: str, never_flag: list[str] | None = None, min_words: int = 20)
                 break
     total = sum(len(s.split()) for s in sents)
     flagged = sum(len(f["sentence"].split()) for f in found)
-    needs_browser = False
-    if not found and total < min_words:
+    needs_browser = incomplete
+    if not needs_browser and not found and total < min_words:
         needs_browser = saw_script or (total == 0 and saw_shell)
     return {"words": total, "sentences": len(sents), "flagged": found, "flagged_words": flagged,
             "skipped": skipped, "share": flagged / total if total else 0.0,
-            "needs_browser": needs_browser, "min_words": min_words,
+            "needs_browser": needs_browser, "incomplete": incomplete, "min_words": min_words,
             "text": "\n".join(judge_sents) if skipped else text}
 
 
@@ -332,6 +385,15 @@ def judge(text: str, command: str) -> str:
 
 def render(target: str, r: dict, judged: str | None = None) -> str:
     if r.get("needs_browser"):
+        if r.get("incomplete"):
+            out = [
+                f"words: {safe_text(target)}: {r['words']} visible words; cannot check completely (unclosed markup or parser limit, needs a browser)",
+                "  not checked: markup ended unclosed or hit a parser limit; render it in a browser for a complete check",
+            ]
+            for f in r["flagged"]:
+                shown = f["sentence"] if len(f["sentence"]) <= 220 else f["sentence"][:217] + "..."
+                out.append(f"  ! {f['kind']}: {safe_text(shown)}")
+            return "\n".join(out)
         out = [
             f"words: {safe_text(target)}: {r['words']} visible words; cannot check (script-drawn page, needs a browser)",
             f"  not checked: fewer than {r.get('min_words', 20)} visible words in the raw HTML; render it in a browser first",

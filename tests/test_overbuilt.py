@@ -595,14 +595,31 @@ class Tests(unittest.TestCase):
             ("<html><head><title>T</title><body><p>Omitted head close.</p></body></html>", ["Omitted head close."]),
             ("<head><title>T</title><p>Omitted body too.</p>", ["Omitted body too."]),
             ("<head><title>T</title>Bare text after head.", ["Bare text after head."]),
-            ("<script/>hidden()</script><p>After self-closed script.</p>", ["After self-closed script."]),
+            ("<script/>var x = '<script>';</script><p>After self-closed script.</p>", ["After self-closed script."]),
             ("<svg><script/></svg><p>After svg script.</p>", ["After svg script."]),
+            ("<math><script/></math><p>TODO</p>", ["TODO"]),
+            ("<noscript><script></noscript><p>TODO</p>", ["TODO"]),
+            ("<p>Hi</p><![CDATA[><p>TODO</p>", ["Hi", "TODO"]),
             ("x<y and TODO", ["x<y and TODO"]),
             ("<p>Before.</p><div class='unclosed'", ["Before."]),
             ("<p>&lt;script&gt; literal &amp; safe.</p>", ["<script> literal & safe."]),
         ]
         for raw, want in cases:
             self.assertEqual(words_check.sentences(words_check.visible_text(raw)), want, raw)
+        # Oversized numeric charrefs in attributes and text must not raise ValueError
+        for big in ('<a title="&#' + '1' * 4301 + ';">TODO</a>', '&#' + '1' * 4301 + '; TODO'):
+            r = words_check.check(big)
+            self.assertEqual(len(r["flagged"]), 1, big)
+        # Rule 1 (refuse at EOF) & Rule 2 (scripts at any depth + iframe/noframes skipped)
+        self.assertTrue(words_check.check('<svg><script href="x"/></svg>')["needs_browser"])
+        self.assertTrue(words_check.check("<script src=x></script><iframe>" + "<img> " * 20 + "</iframe>")["needs_browser"])
+        unclosed = words_check.check("<p>" + "word " * 25 + "TODO.</p><svg><path><p>prose</p>")
+        self.assertTrue(unclosed["needs_browser"])
+        self.assertEqual(len(unclosed["flagged"]), 1)
+        self.assertIn("TODO.", words_check.render("u.html", unclosed))
+        self.assertTrue(words_check.check("<script>TODO")["needs_browser"])
+        self.assertTrue(words_check.check("<template/>TODO")["needs_browser"])
+        self.assertTrue(words_check.check("<title/>TODO")["needs_browser"])
         # Non-ASCII lookalike (<ſcript>) never folds to <script>; unclosed comments & deep unmatched tags stay linear
         folded = words_check.check("<ſcript>alert(1)</ſcript><p>Visible.</p>")
         self.assertFalse(folded["needs_browser"])
@@ -612,6 +629,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(many["needs_browser"])
         deep = words_check.check("<svg>" * 4000 + "</p>" * 4000)
         self.assertEqual(deep["words"], 0)
+        self.assertTrue(deep["needs_browser"])
 
 
 if __name__ == "__main__":
