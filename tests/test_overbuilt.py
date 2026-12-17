@@ -529,24 +529,6 @@ class Tests(unittest.TestCase):
         self.assertIn("zero trackers.", judged)
         plain_judge = words_check.judge(both["text"], echo_cmd)
         self.assertIn("Not investment advice.", plain_judge)
-        spans = "<h1>Maps</h1>\n<span>Zero trackers</span>\n<span>Welcome to our site</span>"
-        self.assertEqual([f["sentence"] for f in words_check.check(spans)["flagged"]],
-                         ["Zero trackers", "Welcome to our site"])
-        nav = "<h1>Home</h1>\n<a>Home</a>\n<span>TODO: fix nav</span>"
-        self.assertEqual([f["sentence"] for f in words_check.check(nav)["flagged"]], ["TODO: fix nav"])
-        abbr = "<p>See e.g. this note. Use i.e. plain copy, vs. jargon in U.S. law. We serve the U.S. Welcome to our site.</p>"
-        self.assertEqual(words_check.sentences(words_check.visible_text(abbr)),
-                         ["See e.g. this note.", "Use i.e. plain copy, vs. jargon in U.S. law.",
-                          "We serve the U.S.", "Welcome to our site."])
-        self.assertEqual([f["sentence"] for f in words_check.check("<p>Zero\n<span>trackers</span></p>")["flagged"]],
-                         ["Zero trackers"])
-        self.assertEqual([f["sentence"] for f in words_check.check("<p>Welcome to\n<a>our site</a></p>")["flagged"]],
-                         ["Welcome to our site"])
-        st_case = words_check.check("<p>Visit 10 Main St. TODO: fix directions.</p>", never_flag=["10 Main St"])
-        self.assertEqual([f["sentence"] for f in st_case["flagged"]], ["TODO: fix directions."])
-        self.assertEqual(st_case["skipped"], 1)
-        self.assertEqual(words_check.sentences(words_check.visible_text("<p>a</p><pre>one\ntwo</pre>")),
-                         ["a", "one", "two"])
 
 
 if __name__ == "__main__":

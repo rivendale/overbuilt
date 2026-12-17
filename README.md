@@ -98,6 +98,8 @@ command that takes text on standard input:
 overbuilt words https://example.com/ --judge "llm -m your-model"
 ```
 
+Known limits of the regex-based `words` parser: abbreviations (such as `e.g.`, `U.S.`, or `Dr.`) split when followed by whitespace and a word, digit, or quote, inflating the sentence count; lines inside `<pre>` blocks are joined when the page contains block tags; and a stray `<br>` (or other block tag) in plain text causes surrounding lines to be joined.
+
 ```sh
 overbuilt rules
 ```
