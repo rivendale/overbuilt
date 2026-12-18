@@ -579,12 +579,13 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
     if not _real_dir(new, new_tree / inside, make=False) or not _real_dir(copy, here, make=False):
         return dict(_skip("the folder you ran from is not a real folder in both the change and the old code"),
                     not_copied=not_copied)
-    _mount_links(new, resolved_links, mounted)
-    _mount_links(copy, resolved_links, mounted)
-    for c, commit, name in ((new, "HEAD", "the change"), (copy, mb, "the old code")):
-        if out := _link_out(c, commit, root):
-            return dict(_skip(f"{name} tracks a link that leads out of the repository ({out}); not run"),
-                        not_copied=not_copied)
+    if resolved_links:
+        _mount_links(new, resolved_links, mounted)
+        _mount_links(copy, resolved_links, mounted)
+        for c, commit, name in ((new, "HEAD", "the change"), (copy, mb, "the old code")):
+            if out := _link_out(c, commit, root):
+                return dict(_skip(f"{name} tracks a link that leads out of the repository ({out}); not run"),
+                            not_copied=not_copied)
     # The command has to pass on the change itself, or a failure on the old code says nothing.
     state, said = _run(_fill(cmd, copied, new_tree, new_tree / inside), new_tree / inside, timeout, codes)
     if state != "pass":

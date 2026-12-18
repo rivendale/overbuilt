@@ -261,8 +261,10 @@ def _real_dir(copy: Copy, directory: Path, make: bool) -> bool:
 
 def _resolve_package_dir(cwd: str | Path, root: Path, package_dir: str | None, cfg: dict) -> tuple[Path, bool]:
     """Return (repo-relative working folder, explicit_package_dir)."""
-    raw = package_dir if package_dir is not None else str(cfg.get("package_dir") or "")
-    cleaned = clean_rel_path(raw, "package_dir", allow_empty=True)
+    if package_dir is not None:
+        return Path(clean_rel_path(package_dir, "--package-dir", allow_empty=False)), True
+    raw = cfg.get("package_dir")
+    cleaned = clean_rel_path("" if raw is None else raw, "package_dir", allow_empty=True)
     if cleaned:
         return Path(cleaned), True
     return Path(cwd).resolve().relative_to(root.resolve()), False

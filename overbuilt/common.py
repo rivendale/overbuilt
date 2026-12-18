@@ -97,14 +97,19 @@ def git_bytes(args: list[str], cwd: str | Path = ".") -> bytes:
 
 
 def repo_root(cwd: str | Path = ".") -> Path:
-    return Path(git(["rev-parse", "--show-toplevel"], cwd).strip())
+    raw = git_bytes(["rev-parse", "--show-toplevel"], cwd)
+    if os.name == "nt" and raw.endswith(b"\r\n"):
+        raw = raw[:-2]
+    elif raw.endswith(b"\n"):
+        raw = raw[:-1]
+    return Path(os.fsdecode(raw))
 
 
 def clean_rel_path(value: str, label: str, allow_empty: bool = False) -> str:
     """Validate and normalize a repo-relative path (no absolute paths, symlinks-out '..' or control chars)."""
     if not isinstance(value, str) or "\x00" in value or _CTRL.search(value) or "\\" in value or value != value.strip():
         raise Fail(f"{label}: invalid path {value!r}")
-    if value in ("", "."):
+    if value == "":
         if allow_empty:
             return ""
         raise Fail(f"{label}: path must name a subfolder inside the repository")
@@ -113,8 +118,6 @@ def clean_rel_path(value: str, label: str, allow_empty: bool = False) -> str:
         raise Fail(f"{label}: must be a repo-relative path ({safe_text(value)})")
     parts = [part for part in value.split("/") if part not in ("", ".")]
     if not parts:
-        if allow_empty:
-            return ""
         raise Fail(f"{label}: path must name a subfolder inside the repository")
     if any(part in ("..", ".git") for part in parts):
         raise Fail(f"{label}: must stay inside the repository ({safe_text(value)})")

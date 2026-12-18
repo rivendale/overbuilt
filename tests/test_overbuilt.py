@@ -801,6 +801,40 @@ class Tests(unittest.TestCase):
                               package_dir="apps/api", links=["apps/api/node_modules"])
         self.assertEqual(r_esc["outcome"], "skipped", r_esc)
         self.assertIn("leads out of the repository", r_esc["why"])
+        # Explicit --package-dir "." / "" / "./" is rejected in both old and break (config "" still means unset)
+        for bad_pkg in (".", "", "./", "./."):
+            with self.assertRaises(common.Fail, msg=f"old should reject package_dir={bad_pkg!r}"):
+                old_check.run("main", runner, DEFAULTS, cwd=d, package_dir=bad_pkg)
+            with self.assertRaises(common.Fail, msg=f"break should reject package_dir={bad_pkg!r}"):
+                break_check.run("main", runner, DEFAULTS, cwd=d, package_dir=bad_pkg)
+        with self.assertRaises(common.Fail):
+            common.clean_rel_path(".", "package_dir", allow_empty=True)
+        self.assertEqual(common.clean_rel_path("", "package_dir", allow_empty=True), "")
+        # Trailing-space worktree path (even beside a sibling without the trailing space) must not crash old or break
+        sp_parent = Path(tempfile.mkdtemp(prefix="overbuilt-sp-"))
+        MADE.append(sp_parent)
+        sp_plain = sp_parent / "project"
+        sp_space = sp_parent / "project "
+        sp_plain.mkdir()
+        g_sp = lambda cwd, *a: subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+            cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        g_sp(sp_plain, "init", "-q", "-b", "main")
+        (sp_plain / "calc.py").write_text("def price(n):\n    return n + 1\n")
+        (sp_plain / "test_calc.py").write_text("import calc\nassert calc.price(1) == 2\n")
+        g_sp(sp_plain, "add", ".")
+        g_sp(sp_plain, "commit", "-q", "-m", "base")
+        g_sp(sp_plain, "worktree", "add", "-q", "-b", "feat-sp", str(sp_space), "main")
+        (sp_space / "calc.py").write_text("def price(n):\n    return n + 2\n")
+        g_sp(sp_space, "add", "calc.py")
+        g_sp(sp_space, "commit", "-q", "-m", "code only")
+        self.assertEqual(common.repo_root(sp_space), sp_space.resolve())
+        r_sp_old = old_check.run("main", [sys.executable, "test_calc.py"], DEFAULTS, cwd=sp_space)
+        self.assertEqual(r_sp_old["outcome"], "skipped", r_sp_old)
+        r_sp_break = break_check.run("main", [sys.executable, "-c",
+                                     "import calc; assert calc.price(1) == 3"], DEFAULTS, cwd=sp_space, samples=5)
+        self.assertEqual((r_sp_break["candidates"], r_sp_break["noticed"]), (1, 1), r_sp_break)
 
     def test_default_globs_classify_checksums_and_e2e_scripts(self):
         for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.mjs"):
