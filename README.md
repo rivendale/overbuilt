@@ -97,12 +97,12 @@ overbuilt process 482
 ```
 ```
 process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 notes (comments and review summaries, the author's included), 2140 words, 3 commits after the first note
-  wait (info): first response 25m; fix-to-look median 40m (worst: 80m, 40m, 20m); ready-to-merge 180m (85% waiting)
+  wait (info): first note 25m; fix-to-look median 40m (worst: 80m, 40m, 20m); ready-to-merge 180m (85% waiting)
   ! 2140 words of notes for 45 changed lines (48 per line, budget 10)
   ! 3 commits after the first note: was each round finding something new?
 ```
 
-Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted. Wait times (`first_response_minutes`, `fix_to_look_minutes`, `ready_to_merge_minutes`, and `waiting_share`) are informational only and never raise flags; pass multiple PR numbers (`overbuilt process 480 481 482`) to print medians and the worst three across those pull requests.
+Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted. Wait times (`first_response_minutes`, `fix_to_look_minutes`, `ready_to_merge_minutes`, and `waiting_share`) are informational only and never raise flags; `first_response_minutes` measures from `createdAt` to the first non-empty comment or review summary (the author's included, like `notes`). Pass multiple PR numbers (`overbuilt process 480 481 482`) to print changed-line totals, median words per changed line, and wait medians/worst three; merge-train or roll-up PRs (head branch matching `process_carrier_branches`, or whose commits—when every commit carries an OID—all already appear in earlier or smaller PRs in the sample) are reported as `carrier` and excluded from batch sums and medians, with the skip count printed. Under `--json`, one PR returns a single object and multiple PRs return `{"prs": [...], "summary": {...}}`.
 
 ```sh
 overbuilt words https://example.com/ ./dist/index.html
@@ -210,6 +210,7 @@ link_into_trees = []                 # untracked folders (e.g. ["apps/api/node_m
 test_globs = ["tests/*", "*_test.*"] # replaces default test globs; see common.py
 ignore_globs = ["*.lock", "*.sha256", "*.sum", "generated/*"] # replaces default ignore globs (checksums, lockfiles, generated inventories)
 audit_allow_paths = ["tests/fixtures/*"] # repo-relative globs `audit` skips (e.g. planted-defect fixtures)
+process_carrier_branches = ["merge-train/*", "gh-readonly-queue/*"] # head branch globs treated as merge-train carriers
 ```
 
 ## For your agents

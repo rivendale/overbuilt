@@ -75,11 +75,13 @@ def main(argv: list[str] | None = None) -> int:
             text, flagged = old_check.render(r), old_check.flagged(r)
         elif a.cmd == "process":
             items = [process_check.run(pr_id, a.repo, cfg) for pr_id in a.pr]
-            flagged = any(bool(item["flags"]) for item in items)
             if len(items) == 1:
                 r = items[0]
+                flagged = bool(r["flags"])
                 text = process_check.render(r)
             else:
+                items = process_check.mark_carriers(items)
+                flagged = any(bool(item["flags"]) for item in items)
                 summary = process_check.summarize(items)
                 r = {"prs": items, "summary": summary}
                 text = "\n".join([*(process_check.render(i) for i in items), process_check.render_summary(summary)])
