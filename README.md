@@ -77,7 +77,9 @@ the change itself, where it has to pass, then on the old code, each within `brea
 saying why, when the change touches no test file or no code file.
 
 In a monorepo or workspace, pass `--package-dir` so `old` and `break` run inside the sub-package (passing
-`{tests}` paths relative to it) and repeat `--link` for untracked dependency folders that are not in git:
+`{tests}` paths relative to it) and repeat `--link` for untracked dependency folders that are not in git
+(note: a `--link` folder is a symlink to the caller's real folder, so anything the test command writes inside
+it lands in the real checkout):
 
 ```sh
 # pnpm / npm workspace

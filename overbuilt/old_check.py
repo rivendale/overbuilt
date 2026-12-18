@@ -560,10 +560,6 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
         if out := _link_out(c, commit, root):
             return dict(_skip(f"{name} tracks a link that leads out of the repository ({out}); not run"),
                         not_copied=not_copied)
-    here = old_tree / inside
-    if not _real_dir(new, new_tree / inside, make=False) or not _real_dir(copy, here, make=False):
-        return dict(_skip("the folder you ran from is not a real folder in both the change and the old code"),
-                    not_copied=not_copied)
     # Only a regular file is copied, never a link or a submodule. The files are taken as the checkout of the change wrote them (line endings and filters
     # applied), so both runs see the same bytes; the same list goes to both runs.
     copied: list[str] = []
@@ -579,6 +575,10 @@ def _measure(cmd: list[str], cfg: dict, cwd: str | Path, root: Path, mb: str, in
         (copied if ok else not_copied).append(path)
     if not copied:
         return dict(_skip("no changed test file could be put on the old code"), not_copied=not_copied)
+    here = old_tree / inside
+    if not _real_dir(new, new_tree / inside, make=False) or not _real_dir(copy, here, make=False):
+        return dict(_skip("the folder you ran from is not a real folder in both the change and the old code"),
+                    not_copied=not_copied)
     _mount_links(new, resolved_links, mounted)
     _mount_links(copy, resolved_links, mounted)
     for c, commit, name in ((new, "HEAD", "the change"), (copy, mb, "the old code")):

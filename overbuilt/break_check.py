@@ -269,7 +269,7 @@ def _resolve_package_dir(cwd: str | Path, root: Path, package_dir: str | None, c
 
 
 def _is_tracked_or_nested(rel: str, commits: tuple[str, ...], root: Path) -> bool:
-    """True if rel (or anything under it, or any file along its path) is tracked in any commit."""
+    """True if rel (or anything under it, or any file along its path) is tracked in any commit or staged in the index."""
     prefix = rel + "/"
     parents = []
     parts = rel.split("/")
@@ -284,6 +284,12 @@ def _is_tracked_or_nested(rel: str, commits: tuple[str, ...], root: Path) -> boo
             p = name.decode("utf-8", "surrogateescape")
             if p == rel or p.startswith(prefix) or p in parents:
                 return True
+    for raw_name in git_bytes(["ls-files", "-z"], root).split(b"\0"):
+        if not raw_name:
+            continue
+        p = raw_name.decode("utf-8", "surrogateescape")
+        if p == rel or p.startswith(prefix) or p in parents:
+            return True
     return False
 
 

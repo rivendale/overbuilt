@@ -711,9 +711,23 @@ class Tests(unittest.TestCase):
         self.assertEqual(r_old["outcome"], "noticed", r_old)
         self.assertEqual(r_old["test_files"], ["apps/api/tests/test_calc.py"])
         self.assertTrue((nm / "dep.py").is_file(), "untracked linked folder must stay intact after cleanup")
-        # New package missing in base commit skips cleanly before copying tests
+        # Running from a brand-new test folder (missing on main) with no new options still copies tests and flags unnoticed
+        d_newtests = repo(
+            {"calc.py": "def f(x):\n    return x\n"},
+            {"calc.py": "def f(x):\n    return x + 1\n", "tests/test_calc.py": "assert True\n"},
+        )
+        r_nt = old_check.run("main", [sys.executable, "test_calc.py"], DEFAULTS, cwd=d_newtests / "tests")
+        self.assertEqual((r_nt["outcome"], old_check.flagged(r_nt)), ("unnoticed", True), r_nt)
+        # Missing package folder on HEAD skips cleanly
         r_new = old_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, cwd=d, package_dir="apps/newpkg")
-        self.assertEqual(r_new["outcome"], "skipped", r_new)
+        self.assertEqual((r_new["outcome"], old_check.flagged(r_new)), ("unnoticed", True), r_new)
+        # Staged-but-uncommitted file under a --link folder is refused by _resolve_links
+        (d / "apps/api/staged_dir").mkdir()
+        (d / "apps/api/staged_dir/f.txt").write_text("x\n")
+        subprocess.run(["git", "add", "apps/api/staged_dir/f.txt"], cwd=d, check=True)
+        with self.assertRaises(Fail):
+            old_check.run("main", runner, DEFAULTS, cwd=d, package_dir="apps/api", links=["apps/api/staged_dir"])
+        subprocess.run(["git", "reset", "-q", "HEAD", "--", "apps/api/staged_dir/f.txt"], cwd=d, check=True)
         # Config-driven break_check scopes candidates to apps/api (ignoring apps/web/other.py & apps/newpkg/mod.py)
         cfg = dict(DEFAULTS, package_dir="apps/api", link_into_trees=["apps/api/node_modules"])
         b_cmd = [sys.executable, "-c",
