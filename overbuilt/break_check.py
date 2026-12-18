@@ -147,6 +147,25 @@ def flip(text: str, path: str = "") -> str | None:
     return None
 
 
+def _run_detail(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) -> tuple[str, str, str, int]:
+    """('pass' | 'fail' | 'unclear' | 'timeout', summary line, full combined output, exit code)."""
+    env = clean_env(PYTHONDONTWRITEBYTECODE="1")
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return "timeout", "", "", -1
+    except OSError as e:
+        raise Fail(f"could not run the test command ({cmd[0]}): {e}") from None
+    raw = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
+    said = raw.strip().splitlines()
+    code = r.returncode
+    state = "pass" if code == 0 else "unclear" if code < 0 or code >= 126 or (fail_codes and code not in fail_codes) \
+        else "fail"
+    last = said[-1].strip()[:160] if said else ""
+    summary = f"exit {code}, not in break_fail_codes: {last}" if state == "unclear" else last
+    return state, summary, raw, code
+
+
 def _run(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] = ()) -> tuple[str, str]:
     """('pass' | 'fail' | 'unclear' | 'timeout', the last line the command printed).
 
@@ -301,7 +320,7 @@ def _resolve_links(root: Path, links: list[str] | None, cfg: dict, commits: tupl
     return resolved
 
 
-def _mount_links(copy: Copy, resolved_links: list[tuple[Path, Path]], mounted: list[Path]) -> None:
+def _mount_links(copy: Copy, resolved_links: list[tuple[Path, Path]], mounted: list[tuple[Copy, Path]]) -> None:
     """Create symlinks for validated untracked folders inside a temporary worktree, recording each immediately."""
     for rel, src in resolved_links:
         dst = copy.tree / rel
@@ -313,13 +332,13 @@ def _mount_links(copy: Copy, resolved_links: list[tuple[Path, Path]], mounted: l
             os.symlink(src, dst, target_is_directory=True)
         except OSError as e:
             raise Fail(f"could not link {safe_text(str(rel))}: {e}") from None
-        mounted.append(dst)
+        mounted.append((copy, dst))
 
 
-def _unmount_links(mounted: list[Path]) -> None:
-    for dst in mounted:
+def _unmount_links(mounted: list[tuple[Copy, Path]]) -> None:
+    for copy, dst in mounted:
         try:
-            if dst.is_symlink():
+            if _real_dir(copy, dst.parent, make=False) and dst.is_symlink():
                 dst.unlink()
         except OSError:
             pass
@@ -356,7 +375,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     tree = tmp / "tree"
-    mounted: list[Path] = []
+    mounted: list[tuple[Copy, Path]] = []
     results = []
     try:
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)

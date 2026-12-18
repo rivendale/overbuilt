@@ -15,7 +15,8 @@ DEFAULTS = {
         "test_*.py", "*/test_*.py", "*_test.*", "*.test.*", "*.spec.*", "*_spec.*",
     ],
     "ignore_globs": [
-        "*.md", "*.txt", "*.rst", "*.lock", "*lock.json", "*.svg", "*.png", "*.jpg", "*.snap",
+        "*.md", "*.txt", "*.rst", "*.lock", "*lock.json", "*.sha256", "*.sum",
+        "*.svg", "*.png", "*.jpg", "*.snap",
         "docs/*", "*/docs/*", "vendor/*", "*/vendor/*", "node_modules/*", "*/node_modules/*",
         "dist/*", "build/*", "LICENSE*", ".gitignore",
     ],
@@ -189,6 +190,9 @@ def _shape(key: str) -> str:
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"
 
 
+_E2E_BASENAME_GLOBS = ("e2e-*.sh", "e2e-*.bash", "e2e-*.mjs", "e2e-*.cjs")
+
+
 def _match(path: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, g) for g in globs)
 
@@ -199,6 +203,8 @@ def kind(path: str, cfg: dict) -> str:
         return "test"
     if _match(path, cfg["ignore_globs"]):
         return "ignored"
+    if cfg["test_globs"] == DEFAULTS["test_globs"] and _match(path.rsplit("/", 1)[-1], _E2E_BASENAME_GLOBS):
+        return "test"
     if _match(path, cfg["config_globs"]):
         return "config"
     return "code"
