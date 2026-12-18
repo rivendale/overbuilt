@@ -681,6 +681,38 @@ class Tests(unittest.TestCase):
         deep = words_check.check("<template>" * 4000 + "</p>" * 4000)
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
+        # Enclosing block end tags reset <pre> in scope; <form> and out-of-scope </div> across table cells do not
+        for html_in in ("<div><pre>x</div><p>No\ntracking.</p>", "<menu><pre>x</menu><p>No\ntracking.</p>",
+                        "<table><tr><td><pre>x</table><p>No\ntracking.</p>",
+                        "<table><tr><td><pre>x</tr><p>No\ntracking.</p></table>"):
+            self.assertEqual(len(words_check.check(html_in)["flagged"]), 1, html_in)
+        self.assertEqual(words_check.check("<form><pre>x</form><p>No\ntracking.</p>")["flagged"], [])
+        self.assertEqual(words_check.check("<div><table><tr><td><pre>x</div><p>No\ntracking.</p>")["flagged"], [])
+        self.assertEqual(words_check.sentences(words_check.visible_text("<pre><div>x</div>No\ntracking</pre>")),
+                         ["x", "No", "tracking"])
+        self.assertEqual(words_check.sentences(words_check.visible_text("<p>a<pre>b</p>No\ntracking</pre>")),
+                         ["a", "b", "No", "tracking"])
+        # Unfinished end tags at EOF are incomplete and not appended as prose
+        end_tail = words_check.check('<script src=app.js></script></p title="' + "abc " * 25 + '"')
+        self.assertTrue(end_tail["needs_browser"] and end_tail["incomplete"] and end_tail["words"] == 0, end_tail)
+        # Timing-independent O(1) lookup proof: count every stack scan/index/iteration operation
+        class _CountedList(list):
+            ops = 0
+            def __getitem__(self, k): self.ops += 1; return super().__getitem__(k)
+            def __contains__(self, x): self.ops += len(self); return super().__contains__(x)
+            def __iter__(self):
+                for x in super().__iter__(): self.ops += 1; yield x
+            def __reversed__(self):
+                for x in super().__reversed__(): self.ops += 1; yield x
+            def index(self, *a): self.ops += len(self); return super().index(*a)
+            def count(self, x): self.ops += len(self); return super().count(x)
+        p_lin = words_check._VisibleTextParser()
+        skip_c, block_c = _CountedList(), _CountedList()
+        p_lin.skip_stack, p_lin._block_scopes = skip_c, [(block_c, {})]
+        p_lin.feed("<template>" * 200 + "</p>" * 200 + "</template>" * 200 + "<div>" * 200 + "<pre>x" + "</section>" * 200 + "</div>")
+        p_lin.close()
+        self.assertEqual((len(p_lin.skip_stack), p_lin._pre_depth), (0, 0))
+        self.assertLess(skip_c.ops + block_c.ops, 2000, f"expected linear ops, got {skip_c.ops + block_c.ops}")
 
     def test_old_and_break_support_monorepo_package_dir_and_untracked_links(self):
         # Monorepo sub-package: runner & deps live in untracked apps/api/node_modules; sibling test ignored
