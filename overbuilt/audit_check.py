@@ -48,14 +48,17 @@ def _redact(text: str) -> str:
     return out
 
 
-def _is_workflow(path: str) -> bool:
+def _is_workflow_or_action(path: str) -> bool:
     parts = path.split("/")
-    return (
+    base = parts[-1].lower()
+    if (
         len(parts) == 3
         and parts[0] == ".github"
         and parts[1] == "workflows"
-        and parts[2].lower().endswith((".yml", ".yaml"))
-    )
+        and base.endswith((".yml", ".yaml"))
+    ):
+        return True
+    return base in ("action.yml", "action.yaml")
 
 
 def _is_sensitive_name(path: str) -> bool:
@@ -70,7 +73,7 @@ def _is_sensitive_name(path: str) -> bool:
 
 
 def _is_script_or_workflow(path: str) -> bool:
-    if _is_workflow(path):
+    if _is_workflow_or_action(path):
         return True
     base = path.rsplit("/", 1)[-1].lower()
     return base.endswith(_SCRIPT_EXTS) or any(base.startswith(p) for p in _SCRIPT_PREFIXES)
@@ -104,7 +107,7 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
     for path, rows in added.items():
         if _allowed(path, allow):
             continue
-        workflow = _is_workflow(path)
+        workflow = _is_workflow_or_action(path)
         script_like = _is_script_or_workflow(path)
         safe_path = _redact(path)
         for lineno, text in rows:

@@ -13,10 +13,10 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt tests` | How much test did this change add for how much code, which tests are new, and which look padded or mock-heavy? |
 | `overbuilt break` | If the changed code were wrong, would any test notice? |
 | `overbuilt old` | Do the tests this change touched fail on the code as it was before? |
-| `overbuilt process` | How much review did this pull request carry for what it changed? |
+| `overbuilt process` | How much review and waiting did pull request(s) carry for what they changed? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
-| `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or secret material? |
+| `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or known token shapes? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
 
@@ -106,11 +106,12 @@ overbuilt process 482
 ```
 ```
 process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 notes (comments and review summaries, the author's included), 2140 words, 3 commits after the first note
+  wait (info): first note 25m; fix-to-look median 40m (worst: 80m, 40m, 20m); ready-to-merge 180m (85% waiting)
   ! 2140 words of notes for 45 changed lines (48 per line, budget 10)
   ! 3 commits after the first note: was each round finding something new?
 ```
 
-Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted.
+Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted. Wait times (`first_response_minutes`, `fix_to_look_minutes`, `ready_to_merge_minutes`, and `waiting_share`) are informational only and never raise flags; `first_response_minutes` measures from `createdAt` to the first non-empty comment or review summary (the author's included, like `notes`). Pass multiple PR numbers (`overbuilt process 480 481 482`) to print changed-line totals, median words per changed line, and wait medians/worst three; merge-train or roll-up PRs (head branch matching `process_carrier_branches`, or whose commits—when every commit carries an OID—all already appear in earlier or smaller PRs in the sample) are reported as `carrier` and excluded from batch sums and medians, with the skip count printed. Under `--json`, one PR returns a single object and multiple PRs return `{"prs": [...], "summary": {...}}`.
 
 ```sh
 overbuilt words https://example.com/ ./dist/index.html
@@ -219,6 +220,7 @@ test_globs = ["tests/*", "*_test.*"] # replaces default test globs; see common.p
 ignore_globs = ["*.lock", "*.sha256", "*.sum", "generated/*"] # replaces default ignore globs (checksums, lockfiles, generated inventories)
 audit_allow_paths = ["tests/fixtures/*"] # repo-relative globs `audit` skips (e.g. planted-defect fixtures)
 gate_commands = []                       # optional explicit gate commands for `tests --orphans` (overrides workflow scan)
+process_carrier_branches = ["merge-train/*", "gh-readonly-queue/*"] # head branch globs treated as merge-train carriers
 ```
 
 ## For your agents
@@ -233,7 +235,9 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
 
 - `tests` counts lines, compares test names, and counts mock and assertion calls with regex heuristics
   (comments and string literals are included, and not every assertion style is recognized). It cannot tell
-  a valuable long test from a padded one.
+  a valuable long test from a padded one. Under default `test_globs`, once test and ignore globs have run,
+  an `e2e-*` script under `src/`, `app/`, `lib/`, `pkg/`, `internal/`, or `cmd/` counts as code; the nearest
+  recognized folder decides that fallback (`scripts/src/e2e-b.mjs` is code, `src/scripts/e2e-a.mjs` is a test).
 - `break` samples a few simple flips. A noticed flip means the test command passed before and after, and
   failed with that one line changed. Read what the tests said: a build error is a failure too. It does
   not show the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed
@@ -246,7 +250,7 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
   Links the repository tracks are real in both checkouts, as in any checkout, and your test command can
   follow them. `old` skips and says so if the change added, removed or re-pointed any tracked link, or if a
   tracked link leads out of the repository.
-- `process` sees only the comments and review summaries on the pull request, and counts the author's too.
+- `process` sees only the comments and review summaries on the pull request, and counts the author's too. Wait times measure from `createdAt` (or earliest commit if absent) to `mergedAt` and treat intervals ending in a post-open commit as active work and all other intervals as waiting; unmerged pull requests omit `ready_to_merge_minutes` and open-ended trailing fix waits.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
   command without tools for pages you do not control. HTML extraction uses Python's `html.parser`
