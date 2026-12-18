@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from overbuilt import audit_check, break_check, common, old_check, process_check, rules_check, tests_check, words_check  # noqa: E402
+from overbuilt import audit_check, break_check, common, old_check, orphans_check, process_check, rules_check, tests_check, words_check  # noqa: E402
 from overbuilt.common import DEFAULTS, Fail, load_config  # noqa: E402
 
 
@@ -1140,6 +1140,119 @@ class Tests(unittest.TestCase):
         t0 = time.monotonic()
         self.assertIsNone(audit_check._PIPE_SHELL_RE.search("curl " + "a" * 50000))
         self.assertLess(time.monotonic() - t0, 0.2)
+
+    def test_orphans_check_finds_unselected_and_gated_tests_and_reports_undetermined(self):
+        import contextlib, io
+        from overbuilt import cli
+        d = repo(
+            {"README.md": "hi\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  test:\n    steps:\n"
+                    "      - run: |\n"
+                    "          pytest tests/unit --ignore=tests/unit/test_skip.py\n"
+                    "          cargo test\n"
+                    "          go test ./...\n"
+                    "          tox\n"
+                ),
+                "Cargo.toml": (
+                    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                    "[[test]]\nname = \"live\"\npath = \"tests/live_test.rs\"\nrequired-features = [\"live\"]\n"
+                ),
+                "tests/unit/test_ok.py": "def test_ok(): assert True\n",
+                "tests/unit/test_skip.py": "def test_skip(): assert True\n",
+                "tests/slow/test_orphan.py": "def test_orphan(): assert True\n",
+                "tests/basic_test.rs": "fn test_basic() {}\n",
+                "tests/live_test.rs": "#![cfg(feature = \"live\")]\nfn test_live() {}\n",
+                "pkg/a_test.go": "package pkg\nfunc TestA() {}\n",
+                "pkg/int_test.go": "//go:build integration\n\npackage pkg\nfunc TestInt() {}\n",
+                "scripts/local-gate.sh": "cargo test --features live\ngo test -tags integration ./...\n",
+            },
+        )
+        r = orphans_check.run(DEFAULTS, d)
+        orphan_files = [o["file"] for o in r["orphans"]]
+        self.assertEqual(orphan_files, ["pkg/int_test.go", "tests/live_test.rs", "tests/slow/test_orphan.py", "tests/unit/test_skip.py"])
+        self.assertEqual(r["selected"], ["pkg/a_test.go", "tests/basic_test.rs", "tests/unit/test_ok.py"])
+        self.assertTrue(any("tox" in u for u in r["undetermined"]), r["undetermined"])
+        self.assertEqual(r["flags"], [])
+        rendered = orphans_check.render(r)
+        self.assertIn("requires Rust feature(s) live", rendered)
+        self.assertIn("requires Go build tag(s) integration", rendered)
+
+        r_local = orphans_check.run(DEFAULTS, d, gate_script="scripts/local-gate.sh")
+        self.assertEqual([o["file"] for o in r_local["orphans"]], ["tests/slow/test_orphan.py", "tests/unit/test_skip.py"])
+
+        cfg_all = {**DEFAULTS, "gate_commands": ["pytest", "cargo test --all-features", "go test -tags integration ./..."]}
+        self.assertEqual(orphans_check.run(cfg_all, d)["orphans"], [])
+
+        with self.assertRaises(Fail):
+            orphans_check.run(DEFAULTS, d, gate_script="../escape.sh")
+
+        # Edge cases: malformed package.json/Cargo.toml shapes, folded YAML, cd scoping, npm arg forwarding,
+        # pytest node IDs, Cargo default features / root -p scoping, Go OR build tags, explicit empty gate_commands.
+        d2 = repo(
+            {"README.md": "hi\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  t:\n    steps:\n"
+                    "      - run: >-\n"
+                    "          pytest\n"
+                    "          tests/a/test_one.py::test_x\n"
+                    "        shell: bash\n"
+                    "      - run: python -B -m pip install .\n"
+                    "      - run: |\n"
+                    "          cd sub\n"
+                    "          pytest tests/*.py --ignore-glob=tests/test_ig*\n"
+                    "      - run: npm test -- web/a.test.js\n"
+                    "      - run: cargo test\n"
+                    "      - run: go test -race ./...\n"
+                ),
+                "package.json": json.dumps({"scripts": {"test": "vitest run"}}),
+                "Cargo.toml": (
+                    "[package]\nname = \"root\"\nversion = \"0.1.0\"\n"
+                    "[workspace]\nmembers = [\"child\"]\n"
+                    "[features]\ndefault = [\"on\"]\non = [\"inner\"]\ninner = []\n"
+                ),
+                "child/Cargo.toml": "[package]\nname = \"child\"\nversion = \"0.1.0\"\ntest = true\n",
+                "tests/a/test_one.py": "def test_x(): pass\n",
+                "tests/b/test_two.py": "def test_y(): pass\n",
+                "sub/tests/test_sub.py": "def test_s(): pass\n",
+                "sub/tests/test_ig.py": "def test_ig(): pass\n",
+                "sub/tests/nested/test_deep.py": "def test_d(): pass\n",
+                "web/a.test.js": "test('a', () => {})\n",
+                "web/b.test.js": "test('b', () => {})\n",
+                "tests/default_feat_test.rs": "#![cfg(feature = \"inner\")]\nfn test_d() {}\n",
+                "child/tests/child_test.rs": "fn test_c() {}\n",
+                "pkg/or_test.go": "//go:build integration || e2e\n\npackage pkg\nfunc TestOr() {}\n",
+                "pkg/norace_test.go": "//go:build !race\n\npackage pkg\nfunc TestNoRace() {}\n",
+            },
+        )
+        r2 = orphans_check.run(DEFAULTS, d2)
+        self.assertEqual(r2["selected"], ["sub/tests/test_sub.py", "tests/a/test_one.py", "tests/default_feat_test.rs", "web/a.test.js"])
+        self.assertEqual([o["file"] for o in r2["orphans"]],
+                         ["child/tests/child_test.rs", "pkg/norace_test.go", "sub/tests/nested/test_deep.py",
+                          "sub/tests/test_ig.py", "tests/b/test_two.py", "web/b.test.js"])
+        self.assertTrue(any("pkg/or_test.go" in u for u in r2["undetermined"]), r2["undetermined"])
+        self.assertEqual(
+            sorted(orphans_check.run({**DEFAULTS, "gate_commands": ["cargo test -p root -p child"]}, d2)["selected"]),
+            ["child/tests/child_test.rs", "tests/default_feat_test.rs"],
+        )
+        self.assertIn("remainder undetermined", orphans_check.render({**r2, "orphans": []}))
+        for weird in ("tests/test_array[].py", "tests/[z-a]*.py", "tests/[]]*.py"):
+            self.assertFalse(orphans_check._matches_path_arg("tests/test_ok.py", weird))
+        (d2 / "package.json").write_text("[]\n")
+        (d2 / ".overbuilt.toml").write_text("gate_commands = []\n")
+        r_empty = orphans_check.run(load_config(d2), d2)
+        self.assertEqual((r_empty["commands"], r_empty["selected"]), ([], []))
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(d)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["tests", "--orphans", "--strict"]), 0)
+                self.assertEqual(cli.main(["tests", "--gate-script", "scripts/local-gate.sh"]), 2)
+        finally:
+            os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

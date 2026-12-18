@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, audit_check, break_check, old_check, process_check, rules_check, tests_check, words_check
+from . import __version__, audit_check, break_check, old_check, orphans_check, process_check, rules_check, tests_check, words_check
 from .common import Fail, load_config, repo_root, safe_text
 
 
@@ -24,6 +24,10 @@ def main(argv: list[str] | None = None) -> int:
 
     t = sub.add_parser("tests", parents=[common], help="test lines against code lines in this change, and padded tests")
     t.add_argument("--base", default="main", help="branch or commit to compare with (default: main)")
+    t.add_argument("--orphans", action="store_true",
+                   help="report tracked test files and Rust/Go gated targets that no CI or gate command selects (report-only)")
+    t.add_argument("--gate-script", metavar="PATH",
+                   help="optional repo-relative local gate script to scan alongside CI workflows (used with --orphans)")
 
     b = sub.add_parser("break", parents=[common], help="break changed lines on purpose; do the tests notice?")
     b.add_argument("--base", default="main")
@@ -61,8 +65,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(repo_root() if a.cmd in ("tests", "break", "old", "rules", "audit") else ".")
         flagged = False
         if a.cmd == "tests":
-            r = tests_check.run(a.base, cfg)
-            text, flagged = tests_check.render(r), bool(r["flags"])
+            if a.orphans:
+                r = orphans_check.run(cfg, gate_script=a.gate_script)
+                text, flagged = orphans_check.render(r), False
+            else:
+                if a.gate_script:
+                    raise Fail("--gate-script is only used with --orphans")
+                r = tests_check.run(a.base, cfg)
+                text, flagged = tests_check.render(r), bool(r["flags"])
         elif a.cmd == "break":
             cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
             r = break_check.run(a.base, cmd, cfg, samples=a.samples, seed=a.seed,

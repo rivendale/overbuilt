@@ -38,6 +38,7 @@ DEFAULTS = {
     "package_dir": "",
     "link_into_trees": [],
     "audit_allow_paths": [],
+    "gate_commands": [],
 }
 
 
@@ -172,6 +173,11 @@ def load_config(root: str | Path = ".") -> dict:
                     and sum(ch.isalnum() for ch in v) >= 3
                     for v in value
                 )
+            elif key == "gate_commands":
+                ok = isinstance(value, list) and all(
+                    isinstance(v, str) and bool(v.strip()) and not _CTRL.search(v)
+                    for v in value
+                )
             elif isinstance(want, list):
                 ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
             elif isinstance(want, int):
@@ -189,6 +195,8 @@ def load_config(root: str | Path = ".") -> dict:
             cfg[key] = value
             if key == "test_globs":
                 cfg["_explicit_test_globs"] = True
+            elif key == "gate_commands":
+                cfg["_explicit_gate_commands"] = True
     return cfg
 
 
@@ -204,6 +212,8 @@ def _shape(key: str) -> str:
         return "a list of repo-relative folder paths"
     if key == "audit_allow_paths":
         return "a list of repo-relative path globs with at least 3 letters or digits and no '..' or '.git'"
+    if key == "gate_commands":
+        return "a list of non-empty gate command strings without control characters"
     if isinstance(want, list):
         return "a list of strings"
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"

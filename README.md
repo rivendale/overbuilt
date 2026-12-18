@@ -38,6 +38,15 @@ tests: 556 test lines, 123 code lines, 108 config lines added; ratio 4.52 (budge
   ! 556 test lines for 123 code lines (ratio 4.5, budget 1)
 ```
 
+To find tracked test files (or Rust/Go feature- and tag-gated targets) that no CI workflow or local gate script selects, run report-only `--orphans`:
+
+```sh
+overbuilt tests --orphans
+overbuilt tests --orphans --gate-script scripts/pre-push.sh
+```
+
+`--orphans` reads `gate_commands` from `.overbuilt.toml` (or `.github/workflows/*.yml` `run:` commands when unset, plus `--gate-script` if passed) and reports what could not be resolved statically. As a cheap companion habit: once a quarter, run every test in the repository once outside the gates, and delete or wire in whatever is red.
+
 ```sh
 overbuilt break --base main -- pytest -q
 ```
@@ -209,6 +218,7 @@ link_into_trees = []                 # untracked folders (e.g. ["apps/api/node_m
 test_globs = ["tests/*", "*_test.*"] # replaces default test globs; see common.py
 ignore_globs = ["*.lock", "*.sha256", "*.sum", "generated/*"] # replaces default ignore globs (checksums, lockfiles, generated inventories)
 audit_allow_paths = ["tests/fixtures/*"] # repo-relative globs `audit` skips (e.g. planted-defect fixtures)
+gate_commands = []                       # optional explicit gate commands for `tests --orphans` (overrides workflow scan)
 ```
 
 ## For your agents
