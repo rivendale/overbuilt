@@ -480,26 +480,27 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".",
         package_dir: str | None = None, links: list[str] | None = None) -> dict:
     if not cmd:
         raise Fail("give the test command after --, for example: overbuilt old -- pytest -q {tests}")
-    root = repo_root(cwd)
-    inside, explicit_pkg = _resolve_package_dir(cwd, root, package_dir, cfg)
+    pkg = _resolve_package_dir(package_dir, cfg)
     tests = sorted(new for _, new in changed_files(base, cwd) if kind(new, cfg) == "test")
-    if explicit_pkg:
-        pkg_prefix = inside.as_posix() + "/"
+    if pkg is not None:
+        pkg_prefix = pkg.as_posix() + "/"
         tests = [p for p in tests if p.startswith(pkg_prefix)]
     if not tests:
-        why = f"this change touches no test file under {inside.as_posix()}" if explicit_pkg else "this change touches no test file"
+        why = f"this change touches no test file under {pkg.as_posix()}" if pkg is not None else "this change touches no test file"
         return _skip(why)
     mb = merge_base(base, cwd)
+    root = repo_root(cwd)
     # Every path the change touched, deleted files and the old side of a rename included.
     touched = [p for p in git_bytes(["diff", "--name-only", "-z", "--no-renames", mb, "HEAD"], root)
                .decode("utf-8", "surrogateescape").split("\0") if p]
-    if explicit_pkg:
-        pkg_prefix = inside.as_posix() + "/"
+    if pkg is not None:
+        pkg_prefix = pkg.as_posix() + "/"
         touched = [p for p in touched if p.startswith(pkg_prefix)]
     if not any(kind(p, cfg) == "code" for p in touched):
-        why = (f"this change touches no code file under {inside.as_posix()}, so there is no old code to compare with"
-               if explicit_pkg else "this change touches no code file, so there is no old code to compare with")
+        why = (f"this change touches no code file under {pkg.as_posix()}, so there is no old code to compare with"
+               if pkg is not None else "this change touches no code file, so there is no old code to compare with")
         return _skip(why)
+    inside = pkg if pkg is not None else Path(cwd).resolve().relative_to(root.resolve())
     resolved_links = _resolve_links(root, links, cfg, ("HEAD", mb))
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))

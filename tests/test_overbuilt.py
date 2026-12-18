@@ -832,9 +832,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(common.repo_root(sp_space), sp_space.resolve())
         r_sp_old = old_check.run("main", [sys.executable, "test_calc.py"], DEFAULTS, cwd=sp_space)
         self.assertEqual(r_sp_old["outcome"], "skipped", r_sp_old)
+        # With no new options, implicit cwd resolution stays deferred until after early returns (matches main)
+        below_cwd = sp_space / "sub"
+        below_cwd.mkdir()
+        from unittest.mock import patch
+        with patch.object(common, "repo_root", return_value=below_cwd), \
+             patch.object(old_check, "repo_root", return_value=below_cwd):
+            r_below = old_check.run("main", [sys.executable, "test_calc.py"], DEFAULTS, cwd=sp_space)
+        self.assertEqual(r_below["outcome"], "skipped", r_below)
         r_sp_break = break_check.run("main", [sys.executable, "-c",
                                      "import calc; assert calc.price(1) == 3"], DEFAULTS, cwd=sp_space, samples=5)
         self.assertEqual((r_sp_break["candidates"], r_sp_break["noticed"]), (1, 1), r_sp_break)
+        # break refuses running from inside a --link folder so mutations stay inside the temporary checkout
+        (sp_space / "untracked/tools").mkdir(parents=True)
+        with self.assertRaises(common.Fail):
+            break_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS,
+                            cwd=sp_space / "untracked/tools", links=["untracked"])
 
     def test_default_globs_classify_checksums_and_e2e_scripts(self):
         for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.mjs"):

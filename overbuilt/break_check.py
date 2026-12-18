@@ -259,15 +259,13 @@ def _real_dir(copy: Copy, directory: Path, make: bool) -> bool:
         return False
 
 
-def _resolve_package_dir(cwd: str | Path, root: Path, package_dir: str | None, cfg: dict) -> tuple[Path, bool]:
-    """Return (repo-relative working folder, explicit_package_dir)."""
+def _resolve_package_dir(package_dir: str | None, cfg: dict) -> Path | None:
+    """Return an explicit repo-relative package folder, or None when using the caller's cwd."""
     if package_dir is not None:
-        return Path(clean_rel_path(package_dir, "--package-dir", allow_empty=False)), True
+        return Path(clean_rel_path(package_dir, "--package-dir", allow_empty=False))
     raw = cfg.get("package_dir")
     cleaned = clean_rel_path("" if raw is None else raw, "package_dir", allow_empty=True)
-    if cleaned:
-        return Path(cleaned), True
-    return Path(cwd).resolve().relative_to(root.resolve()), False
+    return Path(cleaned) if cleaned else None
 
 
 def _is_tracked_or_nested(rel: str, commits: tuple[str, ...], root: Path) -> bool:
@@ -332,7 +330,7 @@ def _mount_links(copy: Copy, resolved_links: list[tuple[Path, Path]], mounted: l
     """Create symlinks for validated untracked folders inside a temporary worktree, recording each immediately."""
     for rel, src in resolved_links:
         dst = copy.tree / rel
-        if not _real_dir(copy, dst.parent, make=False):
+        if not _real_dir(copy, dst.parent, make=True):
             raise Fail(f"--link parent folder is missing or a link in temporary checkout: {safe_text(str(rel))}")
         if dst.exists() or dst.is_symlink():
             raise Fail(f"--link target already exists in temporary checkout: {safe_text(str(rel))}")
@@ -356,9 +354,9 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         seed: int = 0, package_dir: str | None = None, links: list[str] | None = None) -> dict:
     if not cmd:
         raise Fail("give the test command after --, for example: overbuilt break -- pytest -q")
+    pkg = _resolve_package_dir(package_dir, cfg)
+    pkg_prefix = pkg.as_posix() + "/" if pkg is not None else ""
     root = repo_root(cwd)
-    inside, explicit_pkg = _resolve_package_dir(cwd, root, package_dir, cfg)
-    pkg_prefix = inside.as_posix() + "/" if explicit_pkg else ""
     resolved_links = _resolve_links(root, links, cfg, ("HEAD",))
     added = added_lines(base, cwd)
     candidates = []
@@ -388,10 +386,13 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     try:
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
         copy = Copy(tree)
-        here = tree / inside
-        if explicit_pkg and not _real_dir(copy, here, make=False):
-            raise Fail(f"package folder does not exist in HEAD: {safe_text(str(inside))}")
+        # Run from the same place inside the copy as the user stood in the repository.
+        here = tree / (pkg if pkg is not None else Path(cwd).resolve().relative_to(root.resolve()))
+        if pkg is not None and not _real_dir(copy, here, make=False):
+            raise Fail(f"package folder does not exist in HEAD: {safe_text(str(pkg))}")
         _mount_links(copy, resolved_links, mounted)
+        if resolved_links and not _real_dir(copy, here, make=False):
+            raise Fail(f"working folder cannot be inside a --link folder: {safe_text(str(here.relative_to(tree)))}")
         state, said = _run(cmd, here, timeout, codes)
         if state != "pass":
             raise Fail("the test command does not pass on the unchanged commit "
