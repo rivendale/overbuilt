@@ -702,7 +702,14 @@ class Tests(unittest.TestCase):
         self.assertEqual(nav_res["flagged"], [])
         self.assertEqual(words_check.sentences(words_check.check("<nav><ul><li><a>A</a></li><li><a>B</a></li></ul></nav>")["text"]), ["A", "B"])
         self.assertEqual(words_check.sentences(words_check.check("<nav><div><a>A</a> <a>B</a></div></nav>")["text"]), ["A", "B"])
+        self.assertEqual(words_check.sentences(words_check.check("<nav><a><span>Home</span> page</a> <a>About</a></nav>")["text"]), ["Home page", "About"])
         for prose_nav in (
+            '<nav><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</nav>',
+            '<nav><div><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</div></nav>',
+            '<nav><ul><li><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</li></ul></nav>',
+            '<nav><a href="/">This site</a> <a href="/prices">lists prices for every plan.</a></nav>',
+            '<nav><a href="/">This site</a> <a href="/prices">lists prices</a> <span>for every plan.</span></nav>',
+            '<nav><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.',
             '<nav><p><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</p></nav>',
             '<nav><p>This section <a href="/prices">lists prices</a> for every plan.</p></nav>',
             '<nav><blockquote><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</blockquote></nav>',
@@ -712,6 +719,9 @@ class Tests(unittest.TestCase):
             '<nav><a href="/">Home</a><p><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</p>',
         ):
             self.assertEqual(len(words_check.check(prose_nav)["flagged"]), 1, prose_nav)
+        # Nested containers decide independently: prose in <p> does not prevent link-only <div> inside <nav> from splitting
+        nested = '<nav><p>Intro text.</p><div><a href="/">Home</a> <a href="/process">Our process</a></div></nav>'
+        self.assertEqual(words_check.sentences(words_check.check(nested)["text"]), ["Intro text.", "Home", "Our process"])
         self.assertEqual(len(words_check.check("<p>Read our editorial process before publishing.</p>")["flagged"]), 1)
         self.assertEqual(len(words_check.check("<p>Our methodology explains how we select sources.</p>")["flagged"]), 1)
 
