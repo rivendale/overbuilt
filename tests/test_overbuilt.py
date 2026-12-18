@@ -687,11 +687,13 @@ class Tests(unittest.TestCase):
             "<pre><td></pre>No\ntracking.",
             "<table><tr><td><pre>x</tfoot>Text\nAt a glance: hours",
             "<body><pre>x</body>Text\nAt a glance: hours",
+            "<pre><colgroup>",
         ):
             self.assertTrue(words_check.check(bad_pre)["needs_browser"], bad_pre)
         for ok_pre, want_pre in (
             ("<pre><code>a\nb</code></pre>", ["a", "b"]),
             ("<pre><span>a</span>\nb</pre>", ["a", "b"]),
+            ("<pre><button>Copy</button><code>x</code></pre>", ["Copy", "x"]),
         ):
             r_pre = words_check.check(ok_pre)
             self.assertFalse(r_pre["needs_browser"], ok_pre)
@@ -700,6 +702,7 @@ class Tests(unittest.TestCase):
         for bad_end in ('<script src=app.js></script></p title="' + "abc " * 25 + '"', '</p title="No tracking.'):
             r_end = words_check.check(bad_end)
             self.assertTrue(r_end["needs_browser"] and r_end["incomplete"] and r_end["words"] == 0, bad_end)
+        self.assertEqual(len(words_check.check("<p>Intro</p><noscript><textarea></noscript></!No tracking.")["flagged"]), 1)
         # Timing-independent O(1) lookup proof for skip_stack
         class _CountedList(list):
             ops = 0

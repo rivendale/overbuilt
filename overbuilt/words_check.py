@@ -95,10 +95,11 @@ _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
-_TABLE_TAGS = frozenset({"table", "tr", "td", "th", "tbody", "thead", "tfoot", "caption"})
+_TABLE_TAGS = frozenset({"table", "tr", "td", "th", "tbody", "thead", "tfoot", "caption", "col", "colgroup"})
 _PRE_PHRASING_END_TAGS = frozenset({
-    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "i", "ins",
-    "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
+    "a", "abbr", "b", "bdi", "bdo", "br", "button", "cite", "code", "data", "del", "dfn", "em", "i",
+    "img", "input", "ins", "kbd", "label", "mark", "output", "q", "s", "samp", "select", "small",
+    "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
 })
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
@@ -337,7 +338,7 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
         if _UNFINISHED_TAG_OR_CDATA.match(tail):
             incomplete = True
         if (not parser.skip_stack and parser.cdata_elem is None
-                and tail[:9].upper() != "<![CDATA[" and not tail.startswith("</")):
+                and tail[:9].upper() != "<![CDATA[" and not unfinished_end):
             try:
                 parser.parts.append((False, html.unescape(tail)))
             except ValueError:
