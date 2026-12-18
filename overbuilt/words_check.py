@@ -47,7 +47,10 @@ KINDS = {
         r"\bthis (page|site|website|section|dashboard|tool) (is|was|shows|lists|contains|provides|helps|lets|allows)\b",
         r"\b(below|here) (you'll|you will|you can) (find|see)\b", r"\bwelcome to\b", r"\bin this (section|page)\b",
         r"\b(click|tap|select|press) (on )?(the|a|any) \w+ (below|above )?to\b", r"\bscroll down\b",
-        r"\bplain[- ]english\b", r"\bplain[- ]language\b", r"\bat[- ]a[- ]glance\b",
+        r"\bplain[- ](?:english|language) (?:guide|summary|summaries|overview|explanation|tiers?|breakdown|notes?|charts?|tables?|views?|version|copy|text|layout|dashboard)\b",
+        r"\bat-a-glance (?:results?|metrics?|numbers?|charts?|tables?|views?|summaries|summary|overview|guide|comparison|dashboard|cards?|stats?|breakdown)\b",
+        r"^at a glance(?:\s*[:—–-]|$)",
+        r"\b(?:metrics?|numbers?|results?|charts?|tables?|stats?|data|revenue|pricing|plans?|scores?|status|overview|summary|comparison|performance|progress) at a glance\b",
         r"\beasy[- ]to[- ](?:read|scan|understand) (?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|tiers?|pages?|sections?|format|overview|copy|text)\b",
         r"\b(?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|pages?|sections?|copy|text) (?:is |are |that (?:is|are) )?easy[- ]to[- ](?:read|scan|understand)\b",
         r"\bdesigned for (?:clarity|readability|scannability)\b",
@@ -129,6 +132,7 @@ class _VisibleTextParser(HTMLParser):
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
         self._nav_depth = 0
+        self._after_nav_a = False
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
@@ -164,8 +168,9 @@ class _VisibleTextParser(HTMLParser):
             self._pop_skip_one()
 
     def _emit_tag(self, tag: str) -> None:
-        if tag in _BLOCK_TAGS or (tag == "a" and self._nav_depth > 0):
+        if tag in _BLOCK_TAGS:
             self.parts.append((True, " \n "))
+            self._after_nav_a = False
         else:
             self.parts.append((False, " "))
 
@@ -199,7 +204,11 @@ class _VisibleTextParser(HTMLParser):
                 self._pre_depth += 1
             elif tag == "nav":
                 self._nav_depth += 1
-            self._emit_tag(tag)
+            if tag == "a" and self._nav_depth > 0 and self._after_nav_a:
+                self.parts.append((True, " \n "))
+                self._after_nav_a = False
+            else:
+                self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         foreign = self._active_foreign()
@@ -249,6 +258,8 @@ class _VisibleTextParser(HTMLParser):
         elif tag == "nav" and self._nav_depth > 0:
             self._nav_depth -= 1
         self._emit_tag(tag)
+        if tag == "a" and self._nav_depth > 0:
+            self._after_nav_a = True
 
     def handle_data(self, data: str) -> None:
         if self.skip_stack == ["head"] and data.strip():
@@ -268,6 +279,8 @@ class _VisibleTextParser(HTMLParser):
             if (foreign or self.cdata_elem != "title") and _SCRIPT_IN_DATA.search(data):
                 self.saw_script = True
             return
+        if data.strip():
+            self._after_nav_a = False
         self.parts.append((self._pre_depth > 0, data))
 
     def handle_comment(self, data: str) -> None:
