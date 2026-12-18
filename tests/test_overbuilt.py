@@ -689,6 +689,13 @@ class Tests(unittest.TestCase):
             "<body><pre>x</body>Text\nAt a glance: hours",
         ):
             self.assertTrue(words_check.check(bad_pre)["needs_browser"], bad_pre)
+        for ok_pre, want_pre in (
+            ("<pre><code>a\nb</code></pre>", ["a", "b"]),
+            ("<pre><span>a</span>\nb</pre>", ["a", "b"]),
+        ):
+            r_pre = words_check.check(ok_pre)
+            self.assertFalse(r_pre["needs_browser"], ok_pre)
+            self.assertEqual(words_check.sentences(r_pre["text"]), want_pre, ok_pre)
         # Unfinished end tags at EOF are incomplete and not prose (including plain-text fallback path)
         for bad_end in ('<script src=app.js></script></p title="' + "abc " * 25 + '"', '</p title="No tracking.'):
             r_end = words_check.check(bad_end)

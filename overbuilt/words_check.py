@@ -96,6 +96,10 @@ _BLOCK_TAGS = frozenset({
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
 _TABLE_TAGS = frozenset({"table", "tr", "td", "th", "tbody", "thead", "tfoot", "caption"})
+_PRE_PHRASING_END_TAGS = frozenset({
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em", "i", "ins",
+    "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var",
+})
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
 _UNFINISHED_END_TAG = re.compile(r"^</[A-Za-z]", re.ASCII)
@@ -249,7 +253,7 @@ class _VisibleTextParser(HTMLParser):
         if self._pre_depth > 0:
             if tag == "pre":
                 self._pre_depth -= 1
-            else:
+            elif tag not in _PRE_PHRASING_END_TAGS:
                 self.refused = True
         self._emit_tag(tag)
 
