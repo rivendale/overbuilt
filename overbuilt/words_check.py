@@ -95,15 +95,6 @@ _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
-_VOID_TAGS = frozenset({
-    "area", "base", "br", "col", "embed", "hr", "img", "input",
-    "link", "meta", "param", "source", "track", "wbr",
-})
-_P_CLOSERS = frozenset({
-    "p", "div", "ul", "ol", "nav", "menu", "h1", "h2", "h3", "h4", "h5", "h6",
-    "blockquote", "dl", "figure", "pre", "section", "article", "header",
-    "footer", "main", "aside", "table", "form", "address",
-})
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
 _UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
@@ -140,11 +131,6 @@ class _VisibleTextParser(HTMLParser):
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
-        self._container_stack: list[list] = []  # [tag, in_menu, has_prose_outside_a, split_indices]
-        self._container_counts: dict[str, int] = {}
-        self._in_a = False
-        self._a_last_ch = ""
-        self._after_nav_a = False
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
@@ -179,62 +165,9 @@ class _VisibleTextParser(HTMLParser):
         if self.skip_stack == ["head"]:
             self._pop_skip_one()
 
-    def _in_nav_menu(self) -> bool:
-        return bool(self._container_stack and self._container_stack[-1][1])
-
-    def _note_prose(self) -> None:
-        if self._container_stack and not self._in_a:
-            self._container_stack[-1][2] = True
-
-    def _pop_container_one(self) -> str:
-        tag, in_menu, has_prose, splits = self._container_stack.pop()
-        left = self._container_counts[tag] - 1
-        if left:
-            self._container_counts[tag] = left
-        else:
-            del self._container_counts[tag]
-        if in_menu and not has_prose:
-            for idx in splits:
-                self.parts[idx] = (True, " \n ")
-        if has_prose and self._container_stack and tag not in _BLOCK_TAGS:
-            self._container_stack[-1][2] = True
-        return tag
-
-    def flush_containers(self) -> None:
-        while self._container_stack:
-            self._pop_container_one()
-
-    def _push_container(self, tag: str) -> None:
-        if self._container_stack and self._container_stack[-1][0] == "p" and tag in _P_CLOSERS:
-            self._pop_container_one()
-        elif self._container_stack and self._container_stack[-1][0] == "li" and tag == "li":
-            self._pop_container_one()
-        if tag == "nav":
-            in_menu = not self._container_counts.get("blockquote")
-        elif tag in ("ul", "ol", "li", "menu"):
-            in_menu = self._in_nav_menu()
-        elif tag == "div":
-            in_menu = bool(self._container_stack and self._container_stack[-1][0] == "nav" and self._container_stack[-1][1])
-        else:
-            in_menu = False
-        self._container_stack.append([tag, in_menu, False, []])
-        self._container_counts[tag] = self._container_counts.get(tag, 0) + 1
-        self._after_nav_a = False
-
-    def _close_container(self, tag: str) -> None:
-        if self._container_counts.get(tag):
-            while self._container_stack:
-                if self._pop_container_one() == tag:
-                    break
-            if tag in _BLOCK_TAGS:
-                self._in_a = False
-                self._a_last_ch = ""
-                self._after_nav_a = False
-
     def _emit_tag(self, tag: str) -> None:
         if tag in _BLOCK_TAGS:
             self.parts.append((True, " \n "))
-            self._after_nav_a = False
         else:
             self.parts.append((False, " "))
 
@@ -266,19 +199,7 @@ class _VisibleTextParser(HTMLParser):
                 self.refused = True
             if tag == "pre":
                 self._pre_depth += 1
-            if tag != "a" and tag not in _VOID_TAGS:
-                self._push_container(tag)
-            if tag == "a":
-                if self._in_nav_menu() and self._after_nav_a:
-                    self._container_stack[-1][3].append(len(self.parts))
-                    self.parts.append((False, " "))
-                    self._after_nav_a = False
-                else:
-                    self._emit_tag(tag)
-                self._in_a = True
-                self._a_last_ch = ""
-            else:
-                self._emit_tag(tag)
+            self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         foreign = self._active_foreign()
@@ -325,16 +246,7 @@ class _VisibleTextParser(HTMLParser):
             return
         if tag == "pre" and self._pre_depth > 0:
             self._pre_depth -= 1
-        if tag != "a" and tag not in _VOID_TAGS:
-            self._close_container(tag)
         self._emit_tag(tag)
-        if tag == "a":
-            if self._a_last_ch in ".!?" and self._container_stack:
-                self._container_stack[-1][2] = True
-            self._in_a = False
-            self._a_last_ch = ""
-            if self._in_nav_menu():
-                self._after_nav_a = True
 
     def handle_data(self, data: str) -> None:
         if self.skip_stack == ["head"] and data.strip():
@@ -354,13 +266,6 @@ class _VisibleTextParser(HTMLParser):
             if (foreign or self.cdata_elem != "title") and _SCRIPT_IN_DATA.search(data):
                 self.saw_script = True
             return
-        stripped = data.strip()
-        if stripped:
-            self._after_nav_a = False
-            if self._in_a:
-                self._a_last_ch = stripped[-1]
-            else:
-                self._note_prose()
         self.parts.append((self._pre_depth > 0, data))
 
     def handle_comment(self, data: str) -> None:
@@ -427,9 +332,6 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
             except ValueError:
                 parser.parts.append((False, tail))
                 incomplete = True
-            if tail.strip():
-                parser._note_prose()
-    parser.flush_containers()
     text = "".join(s if keep_nl else re.sub(r"[\r\n]+", " ", s) for keep_nl, s in parser.parts)
     return re.sub(r"[ \t\r\f\v]+", " ", text), parser.saw_script, parser.saw_shell, incomplete
 

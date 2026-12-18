@@ -693,35 +693,11 @@ class Tests(unittest.TestCase):
         # Existing user slash-free globs keep matching across directories (never narrowed)
         self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
 
-    def test_words_nav_links_and_our_process_context(self):
-        # #25: split adjacent links ONLY inside nav/ul/ol/li/menu or div directly inside nav; never inside prose blocks
+    def test_words_our_process_context(self):
+        # #25 (items 1-2): bare "our process" in nav labels and service descriptions stays unflagged; page-making prose is caught
         nav_page = ('<nav><a href="/">Home</a> <a href="/process">Our process</a> <a href="/team">Meet the Team</a></nav>'
                     '<p>Explore the framework that drives our process.</p>')
-        nav_res = words_check.check(nav_page)
-        self.assertEqual(words_check.sentences(nav_res["text"])[:3], ["Home", "Our process", "Meet the Team"])
-        self.assertEqual(nav_res["flagged"], [])
-        self.assertEqual(words_check.sentences(words_check.check("<nav><ul><li><a>A</a></li><li><a>B</a></li></ul></nav>")["text"]), ["A", "B"])
-        self.assertEqual(words_check.sentences(words_check.check("<nav><div><a>A</a> <a>B</a></div></nav>")["text"]), ["A", "B"])
-        self.assertEqual(words_check.sentences(words_check.check("<nav><a><span>Home</span> page</a> <a>About</a></nav>")["text"]), ["Home page", "About"])
-        for prose_nav in (
-            '<nav><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</nav>',
-            '<nav><div><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</div></nav>',
-            '<nav><ul><li><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</li></ul></nav>',
-            '<nav><a href="/">This site</a> <a href="/prices">lists prices for every plan.</a></nav>',
-            '<nav><a href="/">This site</a> <a href="/prices">lists prices</a> <span>for every plan.</span></nav>',
-            '<nav><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.',
-            '<nav><p><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</p></nav>',
-            '<nav><p>This section <a href="/prices">lists prices</a> for every plan.</p></nav>',
-            '<nav><blockquote><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</blockquote></nav>',
-            '<blockquote><nav><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</nav></blockquote>',
-            '<nav><address><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</address></nav>',
-            '<nav><label><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</label></nav>',
-            '<nav><a href="/">Home</a><p><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</p>',
-        ):
-            self.assertEqual(len(words_check.check(prose_nav)["flagged"]), 1, prose_nav)
-        # Nested containers decide independently: prose in <p> does not prevent link-only <div> inside <nav> from splitting
-        nested = '<nav><p>Intro text.</p><div><a href="/">Home</a> <a href="/process">Our process</a></div></nav>'
-        self.assertEqual(words_check.sentences(words_check.check(nested)["text"]), ["Intro text.", "Home", "Our process"])
+        self.assertEqual(words_check.check(nav_page)["flagged"], [])
         self.assertEqual(len(words_check.check("<p>Read our editorial process before publishing.</p>")["flagged"]), 1)
         self.assertEqual(len(words_check.check("<p>Our methodology explains how we select sources.</p>")["flagged"]), 1)
 
