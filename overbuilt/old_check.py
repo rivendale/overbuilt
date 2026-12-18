@@ -617,7 +617,7 @@ def _fill(cmd: list[str], tests: list[str], tree: Path, here: Path) -> list[str]
 
 
 def flagged(r: dict) -> bool:
-    return r["outcome"] in ("unnoticed", "timeout", "unclear")
+    return r["outcome"] in ("unnoticed", "timeout", "unclear", "depends-on-change")
 
 
 def render(r: dict) -> str:
@@ -631,7 +631,7 @@ def render(r: dict) -> str:
         if r["outcome"] == "noticed":
             out.append("    noticed   the tests fail on the old code, so they depend on this change")
         elif r["outcome"] == "depends-on-change":
-            out.append("  ~ depends-on-change  the tests failed before running on the old code (import, collection, or compile); use break to test behaviour")
+            out.append("  ? depends-on-change  the tests failed before running on the old code (import, collection, or compile), most likely because they need code this change adds; use break to test behaviour")
         elif r["outcome"] == "unnoticed":
             out.append("  ! unnoticed the tests pass on the old code too: what do they show about this change?")
         elif r["outcome"] == "timeout":

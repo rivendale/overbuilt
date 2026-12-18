@@ -694,7 +694,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
 
     def test_old_check_distinguishes_import_and_collection_failures_from_assertions(self):
-        # Missing symbol import on old code -> depends-on-change (not flagged)
+        # Missing symbol import on old code -> depends-on-change (always flagged; --strict exits 1)
         d = repo(
             {"mod.py": "def existing():\n    return 1\n"},
             {"mod.py": "def existing():\n    return 1\ndef added():\n    return 2\n",
@@ -702,11 +702,16 @@ class Tests(unittest.TestCase):
                                   "class T(unittest.TestCase):\n"
                                   "    def test_added(self): self.assertEqual(added(), 2)\n"},
         )
-        r = old_check.run("main", [sys.executable, "-m", "unittest", "discover", "-s", "tests"], DEFAULTS, d)
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
+        r = old_check.run("main", cmd, DEFAULTS, d)
         self.assertEqual(r["outcome"], "depends-on-change", r)
-        self.assertFalse(old_check.flagged(r))
+        self.assertTrue(old_check.flagged(r))
         self.assertIn("ImportError", r["tests_said"])
-        self.assertIn("depends-on-change", old_check.render(r))
+        self.assertIn("? depends-on-change", old_check.render(r))
+        cli = lambda *a: subprocess.run([sys.executable, "-P", "-m", "overbuilt", "old", *a, "--", *cmd], cwd=d,
+                                        capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
+        self.assertEqual((cli().returncode, cli("--strict").returncode), (0, 1))
+        self.assertIn("? depends-on-change", cli().stdout)
         # Assertion failure on old code -> noticed with first failing line
         d2 = repo(
             {"mod.py": "def calc(x):\n    return x\n"},

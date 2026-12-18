@@ -68,8 +68,10 @@ change? It takes the commit the change started from, puts only the changed test 
 temporary worktree, and runs your test command there. `noticed` means a test failed on the old code,
 which is necessary, not sufficient: `overbuilt break` is the check that answers whether the tests notice
 broken behaviour. When the old-code run fails before any test body executes (a missing import, collection
-error, or compile error), `old` reports `depends-on-change` instead of `noticed`, and prints a matching
-failure line (or the last output line when a runner is unrecognised) so you can tell the difference. `{tests}` becomes the
+error, or compile error), `old` reports `depends-on-change` instead of `noticed` and prints a matching
+failure line (or the last output line when a runner is unrecognised) so you can tell the difference.
+`depends-on-change` is always **flagged** (never quiet, and exits `1` under `--strict`): the classifier
+labels the likely cause rather than clearing a run, and `overbuilt break` is still what tests behaviour. `{tests}` becomes the
 changed test files; leave it out and the whole command runs as written. The command is run twice in all: first on
 the change itself, where it has to pass, then on the old code, each within `break_timeout`. It skips,
 saying why, when the change touches no test file or no code file.
