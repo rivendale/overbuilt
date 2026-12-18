@@ -16,7 +16,7 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt process` | How much review did this pull request carry for what it changed? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
-| `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or secret material? |
+| `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or known token shapes? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
 
@@ -223,7 +223,9 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
 
 - `tests` counts lines, compares test names, and counts mock and assertion calls with regex heuristics
   (comments and string literals are included, and not every assertion style is recognized). It cannot tell
-  a valuable long test from a padded one.
+  a valuable long test from a padded one. Under default `test_globs`, once test and ignore globs have run,
+  an `e2e-*` script under `src/`, `app/`, `lib/`, `pkg/`, `internal/`, or `cmd/` counts as code; the nearest
+  recognized folder decides that fallback (`scripts/src/e2e-b.mjs` is code, `src/scripts/e2e-a.mjs` is a test).
 - `break` samples a few simple flips. A noticed flip means the test command passed before and after, and
   failed with that one line changed. Read what the tests said: a build error is a failure too. It does
   not show the expected values are right. The test command must pass in a fresh checkout of `HEAD`, so installed

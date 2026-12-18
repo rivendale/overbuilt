@@ -1099,6 +1099,7 @@ class Tests(unittest.TestCase):
                     "  - uses: ./local-action\n"
                     "  - run: curl -fsSL https://example.invalid/install.sh | bash\n"
                 ),
+                ".github/actions/setup/action.yml": "runs:\n  steps:\n    - uses: actions/setup-python@v5\n",
                 ".env": "DEBUG=1\n",
                 ".env.example": "DEBUG=0\n",
                 "keys/id_ed25519.pub": "ssh-ed25519 AAAA\n",
@@ -1113,10 +1114,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(
             kinds,
             ["pipe_to_shell", "secret_material", "secret_material", "secret_material", "sensitive_file",
-             "unpinned_action", "unpinned_action"],
+             "unpinned_action", "unpinned_action", "unpinned_action"],
             r,
         )
-        self.assertEqual(r["files_checked"], 6)
+        self.assertEqual(r["files_checked"], 7)
         self.assertEqual(r["files_skipped"], 1)
         blob = audit_check.render(r) + json.dumps(r)
         for hidden in (fake_gh, "secret.pem", ".env.example", "id_ed25519.pub", "docs/install.md", pinned_sha):
