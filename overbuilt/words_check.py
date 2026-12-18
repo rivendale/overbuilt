@@ -50,7 +50,7 @@ KINDS = {
         r"\bplain[- ](?:english|language) (?:guide|summary|summaries|overview|explanation|tiers?|breakdown|notes?|charts?|tables?|views?|version|copy|text|layout|dashboard)\b",
         r"\bat-a-glance (?:results?|metrics?|numbers?|charts?|tables?|views?|summaries|summary|overview|guide|comparison|dashboard|cards?|stats?|breakdown)\b",
         r"^at a glance(?:\s*[:—–-]|$)",
-        r"\b(?:metrics?|numbers?|results?|charts?|tables?|stats?|data|revenue|pricing|plans?|scores?|status|overview|summary|comparison|performance|progress) at a glance\b",
+        r"\b(?:metrics?|numbers?|results?|charts?|tables?|stats?|data|revenue|pricing|plans?|scores?|overview|summary|comparison|performance|progress) at a glance\b",
         r"\beasy[- ]to[- ](?:read|scan|understand) (?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|tiers?|pages?|sections?|format|overview|copy|text)\b",
         r"\b(?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|pages?|sections?|copy|text) (?:is |are |that (?:is|are) )?easy[- ]to[- ](?:read|scan|understand)\b",
         r"\bdesigned for (?:clarity|readability|scannability)\b",
@@ -95,6 +95,15 @@ _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+_P_CLOSERS = frozenset({
+    "p", "div", "ul", "ol", "nav", "menu", "h1", "h2", "h3", "h4", "h5", "h6",
+    "blockquote", "dl", "figure", "pre", "section", "article", "header",
+    "footer", "main", "aside", "table", "form", "address",
+})
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
 _UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
@@ -131,7 +140,8 @@ class _VisibleTextParser(HTMLParser):
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
-        self._nav_depth = 0
+        self._container_stack: list[tuple[str, bool]] = []
+        self._container_counts: dict[str, int] = {}
         self._after_nav_a = False
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
@@ -166,6 +176,42 @@ class _VisibleTextParser(HTMLParser):
     def _close_implicit_head(self) -> None:
         if self.skip_stack == ["head"]:
             self._pop_skip_one()
+
+    def _in_nav_menu(self) -> bool:
+        return bool(self._container_stack and self._container_stack[-1][1])
+
+    def _pop_container_one(self) -> str:
+        tag, _ = self._container_stack.pop()
+        left = self._container_counts[tag] - 1
+        if left:
+            self._container_counts[tag] = left
+        else:
+            del self._container_counts[tag]
+        return tag
+
+    def _push_container(self, tag: str) -> None:
+        if self._container_stack and self._container_stack[-1][0] == "p" and tag in _P_CLOSERS:
+            self._pop_container_one()
+        elif self._container_stack and self._container_stack[-1][0] == "li" and tag == "li":
+            self._pop_container_one()
+        if tag == "nav":
+            in_menu = not self._container_counts.get("blockquote")
+        elif tag in ("ul", "ol", "li", "menu"):
+            in_menu = self._in_nav_menu()
+        elif tag == "div":
+            in_menu = bool(self._container_stack and self._container_stack[-1] == ("nav", True))
+        else:
+            in_menu = False
+        self._container_stack.append((tag, in_menu))
+        self._container_counts[tag] = self._container_counts.get(tag, 0) + 1
+        self._after_nav_a = False
+
+    def _close_container(self, tag: str) -> None:
+        if self._container_counts.get(tag):
+            while self._container_stack:
+                if self._pop_container_one() == tag:
+                    break
+            self._after_nav_a = False
 
     def _emit_tag(self, tag: str) -> None:
         if tag in _BLOCK_TAGS:
@@ -202,9 +248,9 @@ class _VisibleTextParser(HTMLParser):
                 self.refused = True
             if tag == "pre":
                 self._pre_depth += 1
-            elif tag == "nav":
-                self._nav_depth += 1
-            if tag == "a" and self._nav_depth > 0 and self._after_nav_a:
+            if tag != "a" and tag not in _VOID_TAGS:
+                self._push_container(tag)
+            if tag == "a" and self._in_nav_menu() and self._after_nav_a:
                 self.parts.append((True, " \n "))
                 self._after_nav_a = False
             else:
@@ -255,10 +301,10 @@ class _VisibleTextParser(HTMLParser):
             return
         if tag == "pre" and self._pre_depth > 0:
             self._pre_depth -= 1
-        elif tag == "nav" and self._nav_depth > 0:
-            self._nav_depth -= 1
+        if tag != "a" and tag not in _VOID_TAGS:
+            self._close_container(tag)
         self._emit_tag(tag)
-        if tag == "a" and self._nav_depth > 0:
+        if tag == "a" and self._in_nav_menu():
             self._after_nav_a = True
 
     def handle_data(self, data: str) -> None:

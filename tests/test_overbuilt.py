@@ -694,18 +694,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
 
     def test_words_nav_links_and_our_process_context(self):
-        # #25: split only adjacent links inside <nav>; inline links in prose stay inline (even with unclosed <nav>)
-        nav_page = ('<nav><a href="/process">Our Process</a> <a href="/team">Meet the Team</a></nav>'
+        # #25: split adjacent links ONLY inside nav/ul/ol/li/menu or div directly inside nav; never inside prose blocks
+        nav_page = ('<nav><a href="/">Home</a> <a href="/process">Our process</a> <a href="/team">Meet the Team</a></nav>'
                     '<p>Explore the framework that drives our process.</p>')
         nav_res = words_check.check(nav_page)
-        self.assertEqual(words_check.sentences(nav_res["text"])[:2], ["Our Process", "Meet the Team"])
+        self.assertEqual(words_check.sentences(nav_res["text"])[:3], ["Home", "Our process", "Meet the Team"])
         self.assertEqual(nav_res["flagged"], [])
         self.assertEqual(words_check.sentences(words_check.check("<nav><ul><li><a>A</a></li><li><a>B</a></li></ul></nav>")["text"]), ["A", "B"])
-        self.assertEqual(words_check.sentences(words_check.check("<nav><a>A</a> <a>B</a></nav>")["text"]), ["A", "B"])
-        inline_nav = '<nav><p>This section <a href="/prices">lists prices</a> for every plan.</p></nav>'
-        self.assertEqual(len(words_check.check(inline_nav)["flagged"]), 1)
-        unclosed_nav = '<nav><a href="/">Home</a><p>This section <a href="/prices">lists prices</a> for every plan.</p>'
-        self.assertEqual(len(words_check.check(unclosed_nav)["flagged"]), 1)
+        self.assertEqual(words_check.sentences(words_check.check("<nav><div><a>A</a> <a>B</a></div></nav>")["text"]), ["A", "B"])
+        for prose_nav in (
+            '<nav><p><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</p></nav>',
+            '<nav><p>This section <a href="/prices">lists prices</a> for every plan.</p></nav>',
+            '<nav><blockquote><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</blockquote></nav>',
+            '<blockquote><nav><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</nav></blockquote>',
+            '<nav><address><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</address></nav>',
+            '<nav><label><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</label></nav>',
+            '<nav><a href="/">Home</a><p><a href="/">This site</a> <a href="/prices">lists prices</a> for every plan.</p>',
+        ):
+            self.assertEqual(len(words_check.check(prose_nav)["flagged"]), 1, prose_nav)
         self.assertEqual(len(words_check.check("<p>Read our editorial process before publishing.</p>")["flagged"]), 1)
         self.assertEqual(len(words_check.check("<p>Our methodology explains how we select sources.</p>")["flagged"]), 1)
 
@@ -726,6 +732,7 @@ class Tests(unittest.TestCase):
             "<p>Spotted the error at a glance.</p>"
             "<p>At a glance, I knew the tire was flat.</p>"
             "<p>She could see the damage at a glance.</p>"
+            "<p>Check each patient's status at a glance.</p>"
             "<p>The law requires a plain-English contract.</p>"
             "<p>Request a lease in plain English.</p>"
         )
