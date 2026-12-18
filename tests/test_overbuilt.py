@@ -1153,7 +1153,7 @@ class Tests(unittest.TestCase):
                     "          pytest tests/unit --ignore=tests/unit/test_skip.py\n"
                     "          cargo test\n"
                     "          go test ./...\n"
-                    "          tox\n"
+                    "          turbo build\n"
                 ),
                 "Cargo.toml": (
                     "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
@@ -1173,7 +1173,7 @@ class Tests(unittest.TestCase):
         orphan_files = [o["file"] for o in r["orphans"]]
         self.assertEqual(orphan_files, ["pkg/int_test.go", "tests/live_test.rs", "tests/slow/test_orphan.py", "tests/unit/test_skip.py"])
         self.assertEqual(r["selected"], ["pkg/a_test.go", "tests/basic_test.rs", "tests/unit/test_ok.py"])
-        self.assertTrue(any("tox" in u for u in r["undetermined"]), r["undetermined"])
+        self.assertEqual(r["undetermined"], [])
         self.assertEqual(r["flags"], [])
         rendered = orphans_check.render(r)
         self.assertIn("requires Rust feature(s) live", rendered)
@@ -1240,6 +1240,39 @@ class Tests(unittest.TestCase):
         self.assertIn("remainder undetermined", orphans_check.render({**r2, "orphans": []}))
         for weird in ("tests/test_array[].py", "tests/[z-a]*.py", "tests/[]]*.py"):
             self.assertFalse(orphans_check._matches_path_arg("tests/test_ok.py", weird))
+
+        # Monorepo opaque orchestrators (pnpm + turbo / --filter) stay undetermined instead of 100% false orphans,
+        # and non-test helper/config files inside tests/ are excluded from orphan candidates (#44).
+        d3 = repo(
+            {"README.md": "hi\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  t:\n    steps:\n"
+                    "      - run: pnpm test\n"
+                    "      - run: pnpm --filter=web test:e2e\n"
+                    "      - run: pytest tests/testLogin.py\n"
+                ),
+                "package.json": json.dumps({"scripts": {"test": "turbo test"}}),
+                "apps/web/src/app.test.ts": "test('ok', () => {})\n",
+                "src/__tests__/login.ts": "test('login', () => {})\n",
+                "tests/testLogin.py": "def test_login(): pass\n",
+                "tests/test_missed.py": "def test_m(): pass\n",
+                "tests/e2e/package.json": "{}\n",
+                "tests/e2e/package-lock.json": "{}\n",
+                "tests/e2e/playwright.config.js": "export default {}\n",
+                "tests/e2e/serve.mjs": "console.log('hi')\n",
+                "tests/e2e/README.md": "# notes\n",
+                "tests/e2e/.gdignore": "\n",
+            },
+        )
+        r3 = orphans_check.run(DEFAULTS, d3)
+        self.assertEqual(r3["checked"], 4)
+        self.assertEqual(r3["selected"], ["tests/testLogin.py"])
+        self.assertEqual([o["file"] for o in r3["orphans"]], ["tests/test_missed.py"])
+        self.assertTrue(any("turbo test" in u for u in r3["undetermined"]), r3["undetermined"])
+        self.assertTrue(any("pnpm --filter=web test:e2e" in u for u in r3["undetermined"]), r3["undetermined"])
+        r_bun = orphans_check.run({**DEFAULTS, "gate_commands": ["bun apps/web/src/app.test.ts"]}, d3)
+        self.assertEqual(r_bun["selected"], ["apps/web/src/app.test.ts"])
         (d2 / "package.json").write_text("[]\n")
         (d2 / ".overbuilt.toml").write_text("gate_commands = []\n")
         r_empty = orphans_check.run(load_config(d2), d2)
