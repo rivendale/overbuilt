@@ -95,14 +95,10 @@ _BLOCK_TAGS = frozenset({
     "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
     "br", "tr", "section", "article", "header", "footer", "nav", "button", "td", "th",
 })
-_SCOPE_BARRIERS = frozenset({"table", "td", "th", "caption"})
-_PRE_CONTAINERS = (_BLOCK_TAGS - {"br"}) | frozenset({
-    "html", "body", "main", "aside", "blockquote", "ul", "ol", "menu", "dl", "dt", "dd",
-    "table", "thead", "tbody", "tfoot", "caption", "fieldset", "legend",
-    "details", "summary", "figure", "figcaption", "address", "dialog", "center", "hgroup", "search",
-})
+_TABLE_TAGS = frozenset({"table", "tr", "td", "th", "tbody", "thead", "tfoot", "caption"})
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
+_UNFINISHED_END_TAG = re.compile(r"^</[A-Za-z]", re.ASCII)
 _UNFINISHED_TAG_OR_CDATA = re.compile(r"^<(?:/?[A-Za-z]|!\[CDATA\[)", re.I | re.ASCII)
 _LONG_CHARREF = re.compile(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}))(;?)")
 
@@ -137,8 +133,6 @@ class _VisibleTextParser(HTMLParser):
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
-        self._table_scopes = 0
-        self._block_scopes: list[tuple[list[str], dict[str, int]]] = [([], {})]
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
@@ -168,55 +162,6 @@ class _VisibleTextParser(HTMLParser):
         else:
             del self._skip_counts[popped]
         return popped
-
-    def _push_block(self, tag: str) -> None:
-        if tag in _SCOPE_BARRIERS:
-            if tag == "table":
-                self._table_scopes += 1
-            self._block_scopes.append(([], {}))
-        stack, counts = self._block_scopes[-1]
-        if stack and stack[-1] == "p":
-            self._pop_block_one()
-        stack.append(tag)
-        counts[tag] = counts.get(tag, 0) + 1
-        if tag == "pre":
-            self._pre_depth += 1
-
-    def _pop_block_one(self) -> str:
-        stack, counts = self._block_scopes[-1]
-        popped = stack.pop()
-        left = counts[popped] - 1
-        if left:
-            counts[popped] = left
-        else:
-            del counts[popped]
-        if popped == "pre":
-            self._pre_depth -= 1
-        return popped
-
-    def _close_block(self, tag: str) -> None:
-        if tag == "table":
-            if not self._table_scopes:
-                return
-            while len(self._block_scopes) > 1:
-                stack, counts = self._block_scopes.pop()
-                self._pre_depth -= counts.get("pre", 0)
-                if stack and stack[0] == "table":
-                    self._table_scopes -= 1
-                    break
-            return
-        if tag in ("tr", "tbody", "thead", "tfoot"):
-            while len(self._block_scopes) > 1 and self._block_scopes[-1][0] and self._block_scopes[-1][0][0] in ("td", "th"):
-                _, counts = self._block_scopes.pop()
-                self._pre_depth -= counts.get("pre", 0)
-        stack, counts = self._block_scopes[-1]
-        if not counts.get(tag):
-            return
-        while stack:
-            if self._pop_block_one() == tag:
-                break
-        if not stack and len(self._block_scopes) > 1:
-            self._block_scopes.pop()
 
     def _close_implicit_head(self) -> None:
         if self.skip_stack == ["head"]:
@@ -252,10 +197,10 @@ class _VisibleTextParser(HTMLParser):
             self._push_skip(tag)
             return
         if not self.skip_stack:
-            if tag == "plaintext":
+            if tag == "plaintext" or (self._pre_depth > 0 and tag in _TABLE_TAGS):
                 self.refused = True
-            if tag in _PRE_CONTAINERS:
-                self._push_block(tag)
+            if tag == "pre":
+                self._pre_depth += 1
             self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -280,10 +225,8 @@ class _VisibleTextParser(HTMLParser):
             self._close_implicit_head()
         self._note_tags(tag)
         if not self.skip_stack:
-            if tag == "plaintext":
+            if tag == "plaintext" or (self._pre_depth > 0 and tag in _TABLE_TAGS):
                 self.refused = True
-            if tag in _PRE_CONTAINERS and tag != "pre":
-                self._push_block(tag)
             self.parts.append((False, " ")) if tag in _SKIP_TAGS else self._emit_tag(tag)
 
     def handle_endtag(self, tag: str) -> None:
@@ -303,7 +246,11 @@ class _VisibleTextParser(HTMLParser):
                 if not self.skip_stack:
                     self.parts.append((False, " "))
             return
-        self._close_block(tag)
+        if self._pre_depth > 0:
+            if tag == "pre":
+                self._pre_depth -= 1
+            else:
+                self.refused = True
         self._emit_tag(tag)
 
     def handle_data(self, data: str) -> None:
@@ -373,7 +320,8 @@ def _extract(source: str) -> tuple[str, bool, bool, bool]:
     except ValueError:
         parse_failed = True
     unfinished_markup = len(tail) > 1 and tail != "</" and tail.startswith("<") and not tail.startswith("<!--")
-    if not parse_failed and (not parser.saw_markup or (not had_markup_before_close and unfinished_markup)):
+    unfinished_end = unfinished_markup and bool(_UNFINISHED_END_TAG.match(tail))
+    if not parse_failed and not unfinished_end and (not parser.saw_markup or (not had_markup_before_close and unfinished_markup)):
         try:
             plain = html.unescape(safe)
         except ValueError:

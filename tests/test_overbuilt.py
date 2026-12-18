@@ -681,24 +681,25 @@ class Tests(unittest.TestCase):
         deep = words_check.check("<template>" * 4000 + "</p>" * 4000)
         self.assertEqual(deep["words"], 0)
         self.assertTrue(deep["needs_browser"])
-        # Enclosing block end tags reset <pre> in scope; <form> and out-of-scope </div> across table cells do not
-        for html_in in ("<div><pre>x</div><p>No\ntracking.</p>", "<menu><pre>x</menu><p>No\ntracking.</p>",
-                        "<table><tr><td><pre>x</table><p>No\ntracking.</p>",
-                        "<table><tr><td><pre>x</tr><p>No\ntracking.</p></table>"):
-            self.assertEqual(len(words_check.check(html_in)["flagged"]), 1, html_in)
-        self.assertEqual(words_check.check("<form><pre>x</form><p>No\ntracking.</p>")["flagged"], [])
-        self.assertEqual(words_check.check("<div><table><tr><td><pre>x</div><p>No\ntracking.</p>")["flagged"], [])
-        self.assertEqual(words_check.sentences(words_check.visible_text("<pre><div>x</div>No\ntracking</pre>")),
-                         ["x", "No", "tracking"])
-        self.assertEqual(words_check.sentences(words_check.visible_text("<p>a<pre>b</p>No\ntracking</pre>")),
-                         ["a", "b", "No", "tracking"])
-        # Unfinished end tags at EOF are incomplete and not appended as prose
-        end_tail = words_check.check('<script src=app.js></script></p title="' + "abc " * 25 + '"')
-        self.assertTrue(end_tail["needs_browser"] and end_tail["incomplete"] and end_tail["words"] == 0, end_tail)
-        # Timing-independent O(1) lookup proof: count every stack scan/index/iteration operation
+        # Non-pre end tags or table start tags inside <pre> refuse loudly (needs_browser=True) instead of guessing
+        for bad_pre in (
+            "<div><pre>x</div><p>No\ntracking.</p>",
+            "<pre><td></pre>No\ntracking.",
+            "<table><tr><td><pre>x</tfoot>Text\nAt a glance: hours",
+            "<body><pre>x</body>Text\nAt a glance: hours",
+        ):
+            self.assertTrue(words_check.check(bad_pre)["needs_browser"], bad_pre)
+        # Unfinished end tags at EOF are incomplete and not prose (including plain-text fallback path)
+        for bad_end in ('<script src=app.js></script></p title="' + "abc " * 25 + '"', '</p title="No tracking.'):
+            r_end = words_check.check(bad_end)
+            self.assertTrue(r_end["needs_browser"] and r_end["incomplete"] and r_end["words"] == 0, bad_end)
+        # Timing-independent O(1) lookup proof for skip_stack
         class _CountedList(list):
             ops = 0
-            def __getitem__(self, k): self.ops += 1; return super().__getitem__(k)
+            def __getitem__(self, k):
+                res = super().__getitem__(k)
+                self.ops += len(res) if isinstance(k, slice) else 1
+                return res
             def __contains__(self, x): self.ops += len(self); return super().__contains__(x)
             def __iter__(self):
                 for x in super().__iter__(): self.ops += 1; yield x
@@ -707,12 +708,11 @@ class Tests(unittest.TestCase):
             def index(self, *a): self.ops += len(self); return super().index(*a)
             def count(self, x): self.ops += len(self); return super().count(x)
         p_lin = words_check._VisibleTextParser()
-        skip_c, block_c = _CountedList(), _CountedList()
-        p_lin.skip_stack, p_lin._block_scopes = skip_c, [(block_c, {})]
-        p_lin.feed("<template>" * 200 + "</p>" * 200 + "</template>" * 200 + "<div>" * 200 + "<pre>x" + "</section>" * 200 + "</div>")
+        p_lin.skip_stack = _CountedList()
+        p_lin.feed("<template>" * 200 + "</p>" * 200 + "</template>" * 200)
         p_lin.close()
-        self.assertEqual((len(p_lin.skip_stack), p_lin._pre_depth), (0, 0))
-        self.assertLess(skip_c.ops + block_c.ops, 2000, f"expected linear ops, got {skip_c.ops + block_c.ops}")
+        self.assertEqual(len(p_lin.skip_stack), 0)
+        self.assertLess(p_lin.skip_stack.ops, 1000, f"expected linear ops, got {p_lin.skip_stack.ops}")
 
     def test_old_and_break_support_monorepo_package_dir_and_untracked_links(self):
         # Monorepo sub-package: runner & deps live in untracked apps/api/node_modules; sibling test ignored
