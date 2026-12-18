@@ -37,6 +37,7 @@ DEFAULTS = {
     "words_min_words": 20,
     "package_dir": "",
     "link_into_trees": [],
+    "audit_allow_paths": [],
 }
 
 
@@ -159,6 +160,18 @@ def load_config(root: str | Path = ".") -> dict:
                     )
                 except Fail:
                     ok = False
+            elif key == "audit_allow_paths":
+                ok = isinstance(value, list) and all(
+                    isinstance(v, str)
+                    and v == v.strip()
+                    and not _CTRL.search(v)
+                    and "\\" not in v
+                    and not v.startswith("/")
+                    and not (len(v) >= 2 and v[1] == ":")
+                    and all(part not in ("..", ".git") for part in v.split("/"))
+                    and sum(ch.isalnum() for ch in v) >= 3
+                    for v in value
+                )
             elif isinstance(want, list):
                 ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
             elif isinstance(want, int):
@@ -187,6 +200,8 @@ def _shape(key: str) -> str:
         return "a repo-relative folder path (or empty string)"
     if key == "link_into_trees":
         return "a list of repo-relative folder paths"
+    if key == "audit_allow_paths":
+        return "a list of repo-relative path globs with at least 3 letters or digits and no '..' or '.git'"
     if isinstance(want, list):
         return "a list of strings"
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"

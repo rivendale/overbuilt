@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, break_check, old_check, process_check, rules_check, tests_check, words_check
+from . import __version__, audit_check, break_check, old_check, process_check, rules_check, tests_check, words_check
 from .common import Fail, load_config, repo_root, safe_text
 
 
@@ -53,9 +53,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("rules", parents=[common], help="line count of agent instruction files (AGENTS.md, CLAUDE.md, ...)")
 
+    au = sub.add_parser("audit", parents=[common], help="routine security hygiene checks on added diff lines")
+    au.add_argument("--base", default="main", help="branch or commit to compare with (default: main)")
+
     a = ap.parse_args(argv)
     try:
-        cfg = load_config(repo_root() if a.cmd in ("tests", "break", "old", "rules") else ".")
+        cfg = load_config(repo_root() if a.cmd in ("tests", "break", "old", "rules", "audit") else ".")
         flagged = False
         if a.cmd == "tests":
             r = tests_check.run(a.base, cfg)
@@ -76,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "rules":
             r = rules_check.run(cfg)
             text, flagged = rules_check.render(r), bool(r["flags"])
+        elif a.cmd == "audit":
+            r = audit_check.run(a.base, cfg)
+            text, flagged = audit_check.render(r), bool(r["flags"])
         else:
             r, parts = {}, []
             for target in a.targets:

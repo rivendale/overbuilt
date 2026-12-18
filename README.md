@@ -6,7 +6,7 @@ Coding agents finish the task and then keep going. They add a tenth test for the
 step for a one-line change, and a paragraph on the page explaining how the page was made. Each addition
 looks responsible. Together they slow every later change and bury what matters.
 
-`overbuilt` has six checks for what was overbuilt and prints what it found. It decides nothing for you.
+`overbuilt` has seven checks for what was overbuilt and prints what it found. It decides nothing for you.
 
 | Check | Question it answers |
 |---|---|
@@ -16,6 +16,7 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt process` | How much review did this pull request carry for what it changed? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
+| `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or secret material? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
 
@@ -130,6 +131,14 @@ rules: AGENTS.md 72L, CLAUDE.md 134L (budget 100 lines)
   ! CLAUDE.md is 134 lines (budget 100): trim rules already enforced by guards or move checklists to on-demand skills
 ```
 
+```sh
+overbuilt audit --base main
+```
+```
+audit: checked 2 changed file(s); 1 hygiene finding(s)
+  ! .github/workflows/ci.yml:14: unpinned GitHub Action 'actions/checkout@v4' (pin to a 40-char commit SHA)
+```
+
 Every command prints a report and exits 0. After the subcommand, add `--strict` to exit 1 when the rules
 flag something, or `--json` for machine-readable output. A command that could not run exits 2.
 
@@ -199,6 +208,7 @@ package_dir = ""                     # optional repo-relative folder for `old` a
 link_into_trees = []                 # untracked folders (e.g. ["apps/api/node_modules"]) to symlink into temp checkouts
 test_globs = ["tests/*", "*_test.*"] # replaces default test globs; see common.py
 ignore_globs = ["*.lock", "*.sha256", "*.sum", "generated/*"] # replaces default ignore globs (checksums, lockfiles, generated inventories)
+audit_allow_paths = ["tests/fixtures/*"] # repo-relative globs `audit` skips (e.g. planted-defect fixtures)
 ```
 
 ## For your agents

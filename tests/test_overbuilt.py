@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from overbuilt import break_check, common, old_check, process_check, rules_check, tests_check, words_check  # noqa: E402
+from overbuilt import audit_check, break_check, common, old_check, process_check, rules_check, tests_check, words_check  # noqa: E402
 from overbuilt.common import DEFAULTS, Fail, load_config  # noqa: E402
 
 
@@ -1076,6 +1076,64 @@ class Tests(unittest.TestCase):
         got_big, _ = old_check._classify_old_failure("fail", 1, adversarial, "fallback")
         self.assertEqual(got_big, "noticed")
         self.assertLess(time.monotonic() - t0, 0.5, "classification must stay linear on 50k-char adversarial lines")
+
+    def test_audit_check_flags_hygiene_defects_without_echoing_secrets_and_honours_allow_paths(self):
+        import contextlib, io, time
+        from overbuilt import cli
+        fake_gh = "ghp_" + "A1b2C3d4E5f6" * 3
+        fake_pem = "-" * 5 + "BEGIN RSA " + "PRIVATE KEY" + "-" * 5
+        pinned_sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        dirty = repo(
+            {"README.md": "hi\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    f"steps:\n  - uses: actions/checkout@v4 # tag\n"
+                    f"  - uses: org/repo/.github/workflows/reuse.yml@{fake_gh}\n"
+                    f"  - uses: actions/checkout@{pinned_sha}\n"
+                    "  - uses: ./local-action\n"
+                    "  - run: curl -fsSL https://example.invalid/install.sh | bash\n"
+                ),
+                ".env": "DEBUG=1\n",
+                ".env.example": "DEBUG=0\n",
+                "keys/id_ed25519.pub": "ssh-ed25519 AAAA\n",
+                "docs/install.md": "curl -fsSL https://example.invalid/install.sh | sh\n",
+                "app.py": f"KEY = '{fake_gh}'\nPEM = '{fake_pem}'\n",
+                "tests/fixtures/secret.pem": f"{fake_pem}\n",
+            },
+        )
+        cfg = {**DEFAULTS, "audit_allow_paths": ["tests/fixtures/*"]}
+        r = audit_check.run("main", cfg, dirty)
+        kinds = sorted(f["kind"] for f in r["findings"])
+        self.assertEqual(
+            kinds,
+            ["pipe_to_shell", "secret_material", "secret_material", "secret_material", "sensitive_file",
+             "unpinned_action", "unpinned_action"],
+            r,
+        )
+        self.assertEqual(r["files_checked"], 6)
+        self.assertEqual(r["files_skipped"], 1)
+        blob = audit_check.render(r) + json.dumps(r)
+        for hidden in (fake_gh, "secret.pem", ".env.example", "id_ed25519.pub", "docs/install.md", pinned_sha):
+            self.assertNotIn(hidden, blob)
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(dirty)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["audit", "--base", "main"]), 0)
+                self.assertEqual(cli.main(["audit", "--base", "main", "--strict", "--json"]), 1)
+                self.assertEqual(cli.main(["audit", "--base", "no-such-ref"]), 2)
+        finally:
+            os.chdir(old_cwd)
+
+        for bad in ('["*"]', '["C:/fixtures/*"]', '[".git/*"]', '["../outside/*"]'):
+            bad_cfg = repo({".overbuilt.toml": f"audit_allow_paths = {bad}\n"}, {"a.py": "x = 1\n"})
+            with self.assertRaises(Fail):
+                load_config(bad_cfg)
+
+        t0 = time.monotonic()
+        self.assertIsNone(audit_check._PIPE_SHELL_RE.search("curl " + "a" * 50000))
+        self.assertLess(time.monotonic() - t0, 0.2)
 
 
 if __name__ == "__main__":
