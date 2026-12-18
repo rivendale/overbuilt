@@ -739,9 +739,31 @@ class Tests(unittest.TestCase):
         MADE.append(ext)
         (d / "apps/api/ext_link").symlink_to(ext)
         for bad_links in (["apps/api/tests"], [".git"], ["../outside"], ["/etc"], ["apps/api/ext_link"],
-                          ["apps/api/missing"], ["apps/api", "apps/api/node_modules"]):
+                          ["apps/api/missing"], ["apps/api", "apps/api/node_modules"], ["apps/api/node_modules "]):
             with self.assertRaises(Fail, msg=str(bad_links)):
                 old_check.run("main", runner, DEFAULTS, cwd=d, package_dir="apps/api", links=bad_links)
+        with self.assertRaises(Fail):
+            old_check.run("main", runner, DEFAULTS, cwd=d, package_dir=" apps/api")
+        # Without --package-dir, break_check keeps main's behavior even when cwd maps to a tracked in-repo symlink in HEAD
+        d_sym = repo(
+            {"src/calc.py": "def price(n):\n    return n\n",
+             "src/test_calc.py": "from calc import price\nassert price(2) == 2\n"},
+            {"src/calc.py": "def price(n):\n    return n + 1 if n >= 10 else n\n",
+             "src/test_calc.py": "from calc import price\nassert price(10) == 11\n"},
+        )
+        g_sym = lambda *a: subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+            cwd=d_sym, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        (d_sym / "alias").symlink_to("src")
+        g_sym("add", "alias")
+        g_sym("commit", "-q", "-m", "track in-repo dir symlink")
+        (d_sym / "alias").unlink()
+        (d_sym / "alias").mkdir()  # uncommitted real folder in caller's tree; HEAD still tracks alias -> src
+        r_sym = break_check.run("main", [sys.executable, "-c",
+                                "import sys, runpy; sys.path.insert(0, '.'); runpy.run_path('test_calc.py')"],
+                                DEFAULTS, cwd=d_sym / "alias", samples=5)
+        self.assertEqual((r_sym["candidates"], r_sym["noticed"], r_sym["unnoticed"]), (1, 1, 0), r_sym)
         # _unmount_links refuses to follow a parent dir swapped for a symlink to the host
         wt = Path(tempfile.mkdtemp(prefix="overbuilt-wt-"))
         host = Path(tempfile.mkdtemp(prefix="overbuilt-host-"))

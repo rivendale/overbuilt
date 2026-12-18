@@ -387,7 +387,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
         copy = Copy(tree)
         here = tree / inside
-        if not _real_dir(copy, here, make=False):
+        if explicit_pkg and not _real_dir(copy, here, make=False):
             raise Fail(f"package folder does not exist in HEAD: {safe_text(str(inside))}")
         _mount_links(copy, resolved_links, mounted)
         state, said = _run(cmd, here, timeout, codes)

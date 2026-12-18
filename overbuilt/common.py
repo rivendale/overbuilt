@@ -102,23 +102,22 @@ def repo_root(cwd: str | Path = ".") -> Path:
 
 def clean_rel_path(value: str, label: str, allow_empty: bool = False) -> str:
     """Validate and normalize a repo-relative path (no absolute paths, symlinks-out '..' or control chars)."""
-    if not isinstance(value, str) or "\x00" in value or _CTRL.search(value) or "\\" in value:
+    if not isinstance(value, str) or "\x00" in value or _CTRL.search(value) or "\\" in value or value != value.strip():
         raise Fail(f"{label}: invalid path {value!r}")
-    trimmed = value.strip()
-    if trimmed in ("", "."):
+    if value in ("", "."):
         if allow_empty:
             return ""
         raise Fail(f"{label}: path must name a subfolder inside the repository")
-    p = Path(trimmed)
-    if p.is_absolute() or trimmed.startswith("/") or (len(trimmed) >= 2 and trimmed[1] == ":"):
-        raise Fail(f"{label}: must be a repo-relative path ({safe_text(trimmed)})")
-    parts = [part for part in trimmed.split("/") if part not in ("", ".")]
+    p = Path(value)
+    if p.is_absolute() or value.startswith("/") or (len(value) >= 2 and value[1] == ":"):
+        raise Fail(f"{label}: must be a repo-relative path ({safe_text(value)})")
+    parts = [part for part in value.split("/") if part not in ("", ".")]
     if not parts:
         if allow_empty:
             return ""
         raise Fail(f"{label}: path must name a subfolder inside the repository")
     if any(part in ("..", ".git") for part in parts):
-        raise Fail(f"{label}: must stay inside the repository ({safe_text(trimmed)})")
+        raise Fail(f"{label}: must stay inside the repository ({safe_text(value)})")
     return "/".join(parts)
 
 
