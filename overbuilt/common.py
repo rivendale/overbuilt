@@ -174,6 +174,8 @@ def load_config(root: str | Path = ".") -> dict:
             if not ok:
                 raise Fail(f".overbuilt.toml: '{key}' must be {_shape(key)}")
             cfg[key] = value
+            if key == "test_globs":
+                cfg["_explicit_test_globs"] = True
     return cfg
 
 
@@ -193,10 +195,27 @@ def _shape(key: str) -> str:
 
 
 _E2E_BASENAME_GLOBS = ("e2e-*.sh", "e2e-*.bash", "e2e-*.mjs", "e2e-*.cjs")
+_SOURCE_DIRS = frozenset({"src", "lib", "pkg", "app", "internal", "cmd"})
+_SCRIPT_DIRS = frozenset({"scripts", "script", "tools", "qa", "ci"})
+_DEFAULT_TEST_GLOB_SET = frozenset(DEFAULTS["test_globs"])
 
 
 def _match(path: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, g) for g in globs)
+
+
+def _uses_implicit_test_globs(cfg: dict) -> bool:
+    return not cfg.get("_explicit_test_globs") and frozenset(cfg["test_globs"]) == _DEFAULT_TEST_GLOB_SET
+
+
+def _is_source_path(path: str) -> bool:
+    for part in reversed(path.split("/")[:-1]):
+        low = part.lower()
+        if low in _SCRIPT_DIRS:
+            return False
+        if low in _SOURCE_DIRS:
+            return True
+    return False
 
 
 def kind(path: str, cfg: dict) -> str:
@@ -205,7 +224,11 @@ def kind(path: str, cfg: dict) -> str:
         return "test"
     if _match(path, cfg["ignore_globs"]):
         return "ignored"
-    if cfg["test_globs"] == DEFAULTS["test_globs"] and _match(path.rsplit("/", 1)[-1], _E2E_BASENAME_GLOBS):
+    if (
+        _uses_implicit_test_globs(cfg)
+        and not _is_source_path(path)
+        and _match(path.rsplit("/", 1)[-1], _E2E_BASENAME_GLOBS)
+    ):
         return "test"
     if _match(path, cfg["config_globs"]):
         return "config"

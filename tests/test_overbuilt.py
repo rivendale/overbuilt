@@ -894,11 +894,17 @@ class Tests(unittest.TestCase):
     def test_default_globs_classify_checksums_and_e2e_scripts(self):
         for p in ("manifest.sha256", "release/hashes.sha256", "go.sum", "lib/hashes.sum", "docs/e2e-demo.mjs"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "ignored", p)
-        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "scripts/e2e-flow.sh", "scripts/e2e-run.bash",
-                  "scripts/e2e-check.cjs"):
+        for p in ("e2e-smoke.mjs", "scripts/e2e-login.mjs", "app/scripts/e2e-login.mjs", "apps/web/scripts/e2e-login.mjs",
+                  "scripts/e2e-flow.sh", "scripts/e2e-run.bash", "scripts/e2e-check.cjs"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "test", p)
-        for p in ("e2e-service/main.py", "src/e2e-encryption.ts", "src/fixtures/routes.ts"):
+        for p in ("e2e-service/main.py", "src/e2e-encryption.ts", "src/e2e-encryption.mjs", "src/fixtures/routes.ts"):
             self.assertEqual(common.kind(p, common.DEFAULTS), "code", p)
+        # Reordered implicit defaults keep the e2e fallback; explicit test_globs in .overbuilt.toml replaces it
+        reordered = list(reversed(common.DEFAULTS["test_globs"]))
+        self.assertEqual(common.kind("scripts/e2e-login.mjs", dict(common.DEFAULTS, test_globs=reordered)), "test")
+        for globs in (common.DEFAULTS["test_globs"], reordered):
+            explicit = repo({".overbuilt.toml": f"test_globs = {json.dumps(globs)}\n"}, {"a.py": "x = 1\n"})
+            self.assertEqual(common.kind("scripts/e2e-login.mjs", load_config(explicit)), "code")
         # Existing user slash-free globs keep matching across directories (never narrowed)
         self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
 
