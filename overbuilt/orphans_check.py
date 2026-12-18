@@ -830,9 +830,13 @@ def render(r: dict) -> str:
            f"{len(r['commands'])} gate command(s) from {src}; {len(r['orphans'])} not selected"]
     for item in r["orphans"]:
         out.append(f"  ? {safe_text(item['file'])} ({safe_text(item['reason'])})")
-    if not r["orphans"] and r["commands"]:
-        if len(r["selected"]) == r["checked"]:
+    if r["checked"] == 0:
+        out.append("  nothing was checked")
+    elif not r["orphans"] and r["commands"]:
+        if len(r["selected"]) == r["checked"] and not r["undetermined"]:
             out.append("  all tracked test files matched a gate command")
+        elif len(r["selected"]) == r["checked"]:
+            out.append(f"  {len(r['selected'])} of {r['checked']} tracked test file(s) matched (see undetermined notes)")
         else:
             out.append(f"  {len(r['selected'])} of {r['checked']} tracked test file(s) matched (remainder undetermined)")
     for note in r["undetermined"]:

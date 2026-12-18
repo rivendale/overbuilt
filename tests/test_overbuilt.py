@@ -1273,6 +1273,18 @@ class Tests(unittest.TestCase):
         self.assertTrue(any("pnpm --filter=web test:e2e" in u for u in r3["undetermined"]), r3["undetermined"])
         r_bun = orphans_check.run({**DEFAULTS, "gate_commands": ["bun apps/web/src/app.test.ts"]}, d3)
         self.assertEqual(r_bun["selected"], ["apps/web/src/app.test.ts"])
+        zero_out = orphans_check.render({
+            "sources": [".github/workflows/ci.yml"], "commands": ["pnpm test"], "checked": 0,
+            "selected": [], "orphans": [], "undetermined": ["opaque gate"], "flags": [],
+        })
+        self.assertIn("nothing was checked", zero_out)
+        self.assertNotIn("all tracked test files matched", zero_out)
+        caveat_out = orphans_check.render({
+            "sources": [".github/workflows/ci.yml"], "commands": ["pytest -k fast"], "checked": 1,
+            "selected": ["tests/test_a.py"], "orphans": [], "undetermined": ["pytest filter '-k fast'"], "flags": [],
+        })
+        self.assertNotIn("all tracked test files matched", caveat_out)
+        self.assertIn("see undetermined notes", caveat_out)
         (d2 / "package.json").write_text("[]\n")
         (d2 / ".overbuilt.toml").write_text("gate_commands = []\n")
         r_empty = orphans_check.run(load_config(d2), d2)
