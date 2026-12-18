@@ -1142,5 +1142,61 @@ class Tests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 0.2)
 
 
+    def test_process_check_measures_waiting_times_and_summarizes_medians_without_flagging(self):
+        pr1 = {
+            "number": 10, "title": "t1", "additions": 20, "deletions": 0,
+            "files": [{"path": "app.py", "additions": 20, "deletions": 0}],
+            "createdAt": "2026-01-01T10:00:00Z", "mergedAt": "2026-01-01T11:45:00Z",
+            "comments": [
+                {"body": "please fix", "createdAt": "2026-01-01T10:30:00Z"},
+                {"body": "post-merge note", "createdAt": "2026-01-02T10:00:00Z"},
+            ],
+            "reviews": [{"body": "lgtm", "submittedAt": "2026-01-01T11:20:00Z"}],
+            "commits": [
+                {"committedDate": "2026-01-01T09:50:00Z"},
+                {"committedDate": "2026-01-01T10:35:00Z"},
+                {"committedDate": "2026-01-01T10:40:00Z"},
+                {"committedDate": "2026-01-01T11:25:00Z"},
+            ],
+        }
+        r1 = process_check.measure(pr1)
+        self.assertEqual(r1["first_response_minutes"], 30.0)
+        self.assertEqual(r1["fix_to_look_minutes"], [40.0, 20.0])
+        self.assertEqual(r1["fix_to_look_median_minutes"], 30.0)
+        self.assertEqual(r1["fix_to_look_worst_minutes"], [40.0, 20.0])
+        self.assertEqual(r1["ready_to_merge_minutes"], 105.0)
+        self.assertEqual(r1["waiting_share"], 0.857)
+        self.assertFalse(any("wait" in f for f in r1["flags"]), "wait metrics must stay informational")
+        self.assertIn("wait (info): first response 30m; fix-to-look median 30m (worst: 40m, 20m); ready-to-merge 105m (86% waiting)",
+                      process_check.render(r1))
+
+        unmerged = {**pr1, "number": 11, "mergedAt": None, "reviews": [],
+                    "comments": [{"body": "check", "createdAt": "2026-01-01T10:10:00Z"}],
+                    "commits": [{"committedDate": "2026-01-01T10:15:00Z"}]}
+        r2 = process_check.measure(unmerged)
+        self.assertEqual((r2["first_response_minutes"], r2["fix_to_look_minutes"], r2["ready_to_merge_minutes"], r2["waiting_share"]),
+                         (10.0, [], None, None))
+        self.assertEqual(r2["flags"], [])
+        no_pre_notes = {**pr1, "number": 12, "reviews": [], "commits": [],
+                        "comments": [{"body": "after merge", "createdAt": "2026-01-02T10:00:00Z"}]}
+        r3 = process_check.measure(no_pre_notes)
+        self.assertEqual((r3["first_response_minutes"], r3["ready_to_merge_minutes"], r3["waiting_share"], r3["flags"]),
+                         (None, 105.0, 1.0, []))
+
+        summary = process_check.summarize([r1, r2, r3])
+        self.assertEqual(summary["first_response_minutes"]["median"], 20.0)
+        self.assertEqual([w["number"] for w in summary["first_response_minutes"]["worst"]], [10, 11])
+        self.assertEqual(summary["fix_to_look_minutes"]["median"], 30.0)
+        self.assertEqual(summary["ready_to_merge_minutes"]["median"], 105.0)
+        self.assertIn("process wait summary (3 PRs, info):", process_check.render_summary(summary))
+        self.assertIsNone(process_check._parse_ts("9999-12-31T23:59:59-01:00"))
+        skew = {**pr1, "number": 13, "reviews": [], "comments": [
+            {"body": "skewed", "createdAt": "2026-01-01T09:20:00Z"},
+            {"body": "real", "createdAt": "2026-01-01T10:20:00Z"},
+        ], "commits": [{"committedDate": "2026-01-01T09:30:00Z"}]}
+        r_skew = process_check.measure(skew)
+        self.assertEqual((r_skew["first_response_minutes"], r_skew["fix_to_look_minutes"]), (20.0, []))
+
+
 if __name__ == "__main__":
     unittest.main()

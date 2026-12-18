@@ -13,7 +13,7 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt tests` | How much test did this change add for how much code, which tests are new, and which look padded or mock-heavy? |
 | `overbuilt break` | If the changed code were wrong, would any test notice? |
 | `overbuilt old` | Do the tests this change touched fail on the code as it was before? |
-| `overbuilt process` | How much review did this pull request carry for what it changed? |
+| `overbuilt process` | How much review and waiting did pull request(s) carry for what they changed? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
 | `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or secret material? |
@@ -97,11 +97,12 @@ overbuilt process 482
 ```
 ```
 process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 notes (comments and review summaries, the author's included), 2140 words, 3 commits after the first note
+  wait (info): first response 25m; fix-to-look median 40m (worst: 80m, 40m, 20m); ready-to-merge 180m (85% waiting)
   ! 2140 words of notes for 45 changed lines (48 per line, budget 10)
   ! 3 commits after the first note: was each round finding something new?
 ```
 
-Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted.
+Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted. Wait times (`first_response_minutes`, `fix_to_look_minutes`, `ready_to_merge_minutes`, and `waiting_share`) are informational only and never raise flags; pass multiple PR numbers (`overbuilt process 480 481 482`) to print medians and the worst three across those pull requests.
 
 ```sh
 overbuilt words https://example.com/ ./dist/index.html
@@ -236,7 +237,7 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
   Links the repository tracks are real in both checkouts, as in any checkout, and your test command can
   follow them. `old` skips and says so if the change added, removed or re-pointed any tracked link, or if a
   tracked link leads out of the repository.
-- `process` sees only the comments and review summaries on the pull request, and counts the author's too.
+- `process` sees only the comments and review summaries on the pull request, and counts the author's too. Wait times measure from `createdAt` (or earliest commit if absent) to `mergedAt` and treat intervals ending in a post-open commit as active work and all other intervals as waiting; unmerged pull requests omit `ready_to_merge_minutes` and open-ended trailing fix waits.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
   It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
   command without tools for pages you do not control. HTML extraction uses Python's `html.parser`

@@ -42,8 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("command", nargs=argparse.REMAINDER,
                    help="-- then the test command; a {tests} argument becomes the changed test files")
 
-    p = sub.add_parser("process", parents=[common], help="review weight on one pull request (needs gh)")
-    p.add_argument("pr", help="pull request number or URL")
+    p = sub.add_parser("process", parents=[common], help="review weight and wait times on pull request(s) (needs gh)")
+    p.add_argument("pr", nargs="+", help="pull request number(s) or URL(s)")
     p.add_argument("--repo", help="owner/name, if not the current repository")
 
     w = sub.add_parser("words", parents=[common], help="sentences on a page that a visitor did not need")
@@ -74,8 +74,15 @@ def main(argv: list[str] | None = None) -> int:
             r = old_check.run(a.base, cmd, cfg, package_dir=a.package_dir, links=a.link)
             text, flagged = old_check.render(r), old_check.flagged(r)
         elif a.cmd == "process":
-            r = process_check.run(a.pr, a.repo, cfg)
-            text, flagged = process_check.render(r), bool(r["flags"])
+            items = [process_check.run(pr_id, a.repo, cfg) for pr_id in a.pr]
+            flagged = any(bool(item["flags"]) for item in items)
+            if len(items) == 1:
+                r = items[0]
+                text = process_check.render(r)
+            else:
+                summary = process_check.summarize(items)
+                r = {"prs": items, "summary": summary}
+                text = "\n".join([*(process_check.render(i) for i in items), process_check.render_summary(summary)])
         elif a.cmd == "rules":
             r = rules_check.run(cfg)
             text, flagged = rules_check.render(r), bool(r["flags"])
