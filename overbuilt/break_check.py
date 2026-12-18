@@ -151,12 +151,12 @@ def _run_detail(cmd: list[str], cwd: Path, timeout: int, fail_codes: list[int] =
     """('pass' | 'fail' | 'unclear' | 'timeout', summary line, full combined output, exit code)."""
     env = clean_env(PYTHONDONTWRITEBYTECODE="1")
     try:
-        r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, env=env)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return "timeout", "", "", -1
     except OSError as e:
         raise Fail(f"could not run the test command ({cmd[0]}): {e}") from None
-    raw = r.stdout.decode("utf-8", "replace")
+    raw = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
     said = raw.strip().splitlines()
     code = r.returncode
     state = "pass" if code == 0 else "unclear" if code < 0 or code >= 126 or (fail_codes and code not in fail_codes) \

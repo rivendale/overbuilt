@@ -693,6 +693,37 @@ class Tests(unittest.TestCase):
         # Existing user slash-free globs keep matching across directories (never narrowed)
         self.assertEqual(common.kind("tests/login.py", dict(common.DEFAULTS, test_globs=["test*"])), "test")
 
+    def test_words_our_process_context(self):
+        # #25 (items 1-2): bare "our process" in nav labels and service descriptions stays unflagged; page-making prose is caught
+        nav_page = ('<nav><a href="/">Home</a> <a href="/process">Our process</a> <a href="/team">Meet the Team</a></nav>'
+                    '<p>Explore the framework that drives our process.</p>')
+        self.assertEqual(words_check.check(nav_page)["flagged"], [])
+        self.assertEqual(len(words_check.check("<p>Read our editorial process before publishing.</p>")["flagged"]), 1)
+        self.assertEqual(len(words_check.check("<p>Our methodology explains how we select sources.</p>")["flagged"]), 1)
+
+    def test_words_flags_self_narrating_presentation_copy(self):
+        # #31: presentation-bound style narration is flagged; ordinary prose passes
+        meta = words_check.check(
+            "<p>Grouped into 3 plain-English tiers.</p>"
+            "<p>A plain-language guide.</p>"
+            "<p>At-a-glance results.</p>"
+            "<h2>Revenue at a glance</h2>"
+            "<p>See key metrics at a glance.</p>"
+            "<p>Easy-to-scan charts.</p>"
+        )
+        self.assertEqual(len(meta["flagged"]), 6, meta["flagged"])
+        clean = words_check.check(
+            "<p>FY2027 revenue growth by valuation tier.</p>"
+            "<p>The barcode is easy to scan.</p>"
+            "<p>Spotted the error at a glance.</p>"
+            "<p>At a glance, I knew the tire was flat.</p>"
+            "<p>She could see the damage at a glance.</p>"
+            "<p>Check each patient's status at a glance.</p>"
+            "<p>The law requires a plain-English contract.</p>"
+            "<p>Request a lease in plain English.</p>"
+        )
+        self.assertEqual(clean["flagged"], [])
+
     def test_old_check_distinguishes_import_and_collection_failures_from_assertions(self):
         # Missing symbol import on old code -> depends-on-change (always flagged; --strict exits 1)
         d = repo(
@@ -712,6 +743,10 @@ class Tests(unittest.TestCase):
                                         capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
         self.assertEqual((cli().returncode, cli("--strict").returncode), (0, 1))
         self.assertIn("? depends-on-change", cli().stdout)
+        # Separate stdout/stderr pipes on old-code run match change-side run (fd1 != fd2 -> unnoticed, flagged)
+        r_fd = old_check.run("main", [sys.executable, "-c",
+                             "import os,sys; sys.exit(int(os.path.samestat(os.fstat(1),os.fstat(2))))"], DEFAULTS, d)
+        self.assertEqual((r_fd["outcome"], old_check.flagged(r_fd)), ("unnoticed", True), r_fd)
         # Assertion failure on old code -> noticed with first failing line
         d2 = repo(
             {"mod.py": "def calc(x):\n    return x\n"},
