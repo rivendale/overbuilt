@@ -267,7 +267,8 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
   work, and settles what "done" means before building.
 - [gems.wiki](https://gems.wiki/) and [resourcehub.net](https://resourcehub.net/): primary-sourced engineering
   lessons and reviewed open-source tools (MIT/Apache).
-- [pennviewlabs.com/opensource](https://pennviewlabs.com/opensource): practical small-team guides and open-source
-  notes from Pennview Labs.
+- [pennviewlabs.com/lean-ai-agents-guide](https://pennviewlabs.com/lean-ai-agents-guide): practical small-team
+  companion guide on keeping AI coding workflows lean and verifiable, from
+  [Pennview Labs](https://pennviewlabs.com/).
 
 MIT licence.
