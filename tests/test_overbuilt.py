@@ -1522,6 +1522,57 @@ class Tests(unittest.TestCase):
             null_og = ship_check.check_html(clean.replace("og.jpg", "og.jpg\x00.png"), base_dir=root)
             self.assertIn("og_image:", "\n".join(null_og["flags"]))
 
+            # Hidden container links must not pass visible-link checks.
+            hidden_html = (
+                '<title>T</title><meta name="description" content="D">'
+                '<meta property="og:image" content="//cdn.example.com/og.png">'
+                '<div hidden><a href="/privacy">Privacy Terms Contact</a></div>'
+                '<span aria-hidden="true"><a href="/tos">Terms</a></span>'
+                '<p style="display: none"><a href="mailto:a@b.c">Contact</a></p>'
+            )
+            hidden_res = ship_check.check_html(hidden_html, base_dir=root)
+            hidden_flags = "\n".join(hidden_res["flags"])
+            for needle in ("privacy_link:", "terms_link:", "contact_link:"):
+                self.assertIn(needle, hidden_flags)
+
+            # Secrets in <title> and og:image must be redacted across full JSON and rendered output.
+            sec_title = "sk_live_title1234567890ab"
+            sec_og = "sk_live_ogimg1234567890ab.jpg"
+            sec_res = ship_check.check_html(
+                f"<title>{sec_title}</title><meta name='description' content='D'><meta property='og:image' content='{sec_og}'>",
+                base_dir=root,
+            )
+            rendered_sec = ship_check.render({"target": str(root), **sec_res})
+            json_sec = json.dumps(sec_res)
+            self.assertNotIn(sec_title, json_sec)
+            self.assertNotIn(sec_og, json_sec)
+            self.assertNotIn(sec_title, rendered_sec)
+            self.assertNotIn(sec_og, rendered_sec)
+
+            # Malformed duplicate HSTS directive fails.
+            with mock.patch.object(ship_check, "_open_url") as m_open:
+                resp = m_open.return_value.__enter__.return_value
+                resp.status = 200
+                resp.headers = {"Content-Type": "image/jpeg"}
+                bad_dup_hsts = ship_check.check_html(
+                    clean,
+                    base_url="https://example.org/",
+                    headers={"Strict-Transport-Security": "max-age=60; max-age=bad", "X-Content-Type-Options": "nosniff"},
+                )
+                self.assertFalse(next(c for c in bad_dup_hsts["checks"] if c["check"] == "hsts")["ok"])
+
+            # Incomplete JS scan (>40 files or >2MB) must flag no_secrets instead of reporting clean.
+            with tempfile.TemporaryDirectory() as td_cap:
+                cap_root = Path(td_cap)
+                (cap_root / "og.jpg").write_bytes(b"\xff\xd8\xff")
+                (cap_root / "index.html").write_text(clean)
+                for i in range(41):
+                    (cap_root / f"f{i:02d}.js").write_text("console.log(1)")
+                cap_res = ship_check.run(str(cap_root))
+                no_sec = next(c for c in cap_res["checks"] if c["check"] == "no_secrets")
+                self.assertFalse(no_sec["ok"])
+                self.assertIn("incomplete JS scan", no_sec["detail"])
+
             # SSRF / redirect guard blocks non-public IPs and ftp:// redirects.
             for bad_url in ("http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:127.0.0.1]/", "ftp://example.org/x"):
                 with self.assertRaises(ValueError):

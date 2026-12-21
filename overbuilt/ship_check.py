@@ -21,6 +21,8 @@ from .common import Fail, safe_text
 _MAX_BODY_BYTES = 2_000_000
 _MAX_REDIRECTS = 5
 _SKIP_CONTAINERS = frozenset({"svg", "math", "template", "noscript"})
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
+_HIDDEN_STYLE_RE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important)?\s*(?:;|$)", re.I)
 _DANGEROUS_SCHEMES = ("javascript:", "vbscript:", "data:")
 _CTRL_WS_RE = re.compile(r"[\x00-\x20\x7f]+")
 
@@ -142,12 +144,24 @@ class _MetaAndLinksParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.in_title = False
         self._skip_stack: list[str] = []
+        self._hidden_stack: list[tuple[str, bool]] = []
         self.title_parts: list[str] = []
         self.description = ""
         self.og_image = ""
         self.links: list[tuple[str, str]] = []
         self._cur_href: str | None = None
         self._cur_text: list[str] = []
+
+    def _is_hidden(self) -> bool:
+        return any(flag for _, flag in self._hidden_stack)
+
+    @staticmethod
+    def _attrs_hidden(amap: dict[str, str]) -> bool:
+        if "hidden" in amap:
+            return True
+        if amap.get("aria-hidden", "").strip().lower() == "true":
+            return True
+        return bool(_HIDDEN_STYLE_RE.search(amap.get("style", "")))
 
     def _flush_link(self) -> None:
         if self._cur_href is not None:
@@ -167,6 +181,9 @@ class _MetaAndLinksParser(HTMLParser):
         amap: dict[str, str] = {}
         for k, v in attrs:
             amap.setdefault(k.lower(), v or "")
+        hidden_here = self._attrs_hidden(amap)
+        if t not in _VOID_TAGS:
+            self._hidden_stack.append((t, hidden_here))
         if t == "title":
             self.in_title = True
         elif t == "meta":
@@ -179,6 +196,8 @@ class _MetaAndLinksParser(HTMLParser):
                 self.og_image = content
         elif t == "a":
             self._flush_link()
+            if self._is_hidden() or hidden_here:
+                return
             href = amap.get("href", "").strip()
             compact = _CTRL_WS_RE.sub("", href).lower()
             if href and not compact.startswith(_DANGEROUS_SCHEMES):
@@ -195,13 +214,17 @@ class _MetaAndLinksParser(HTMLParser):
             self.in_title = False
         elif t == "a":
             self._flush_link()
+        for idx in range(len(self._hidden_stack) - 1, -1, -1):
+            if self._hidden_stack[idx][0] == t:
+                del self._hidden_stack[idx:]
+                break
 
     def handle_data(self, data: str) -> None:
         if self._skip_stack:
             return
         if self.in_title:
             self.title_parts.append(data)
-        if self._cur_href is not None:
+        if self._cur_href is not None and not self._is_hidden():
             self._cur_text.append(data)
 
     def close(self) -> None:
@@ -249,6 +272,7 @@ def check_html(
     requested_url: str | None = None,
     base_dir: Path | None = None,
     js_texts: dict[str, str] | None = None,
+    js_skipped: int = 0,
 ) -> dict:
     parser = _MetaAndLinksParser()
     parser.feed(html_text)
@@ -259,9 +283,10 @@ def check_html(
     checks: list[dict] = []
 
     def record(name: str, ok: bool, detail: str) -> None:
-        checks.append({"check": name, "ok": ok, "detail": detail})
+        clean_detail = _redact_all(detail)
+        checks.append({"check": name, "ok": ok, "detail": clean_detail})
         if not ok:
-            flags.append(f"{name}: {detail}")
+            flags.append(f"{name}: {clean_detail}")
 
     record("title", bool(title), title or "missing <title>")
     record("description", bool(parser.description), "present" if parser.description else "missing meta description")
@@ -303,7 +328,12 @@ def check_html(
         safe_name = _redact_all(rel_name)
         for label in _scan_secrets(body):
             secret_hits.append(f"{safe_name}: {label}")
-    record("no_secrets", not secret_hits, "clean" if not secret_hits else f"possible secret prefix ({', '.join(secret_hits)})")
+    if secret_hits:
+        record("no_secrets", False, f"possible secret prefix ({', '.join(secret_hits)})")
+    elif js_skipped:
+        record("no_secrets", False, f"incomplete JS scan ({js_skipped} JS file(s) exceeded 40-file or 2 MB limit)")
+    else:
+        record("no_secrets", True, "clean")
 
     if headers is not None:
         lh = _normalize_headers(headers)
@@ -322,12 +352,15 @@ def check_html(
                 hsts_ok = bool(sts_vals)
                 for hsts in sts_vals:
                     directives = [p.strip() for p in hsts.split(";") if p.strip()]
-                    max_ages = [
-                        m.group(1) or m.group(2)
-                        for d in directives
-                        if (m := re.fullmatch(r'max-age\s*=\s*(?:([0-9]+)|"([0-9]+)")', d, re.I))
-                    ]
-                    if len(max_ages) != 1 or not re.search(r"[1-9]", max_ages[0]):
+                    max_ages: list[str] = []
+                    for d in directives:
+                        if re.match(r"max-age(?:\s*=|\s*$)", d, re.I):
+                            m = re.fullmatch(r'max-age\s*=\s*(?:([0-9]+)|"([0-9]+)")', d, re.I)
+                            if not m:
+                                hsts_ok = False
+                                break
+                            max_ages.append(m.group(1) or m.group(2))
+                    if not hsts_ok or len(max_ages) != 1 or not re.search(r"[1-9]", max_ages[0]):
                         hsts_ok = False
                         break
                     parsed_ages.append(max_ages[0])
@@ -359,36 +392,38 @@ def run(target: str) -> dict:
             text = raw.decode(charset, "replace")
         except LookupError:
             text = raw.decode("utf-8", "replace")
-        return {"target": target, **check_html(text, headers=hdrs, base_url=final_url, requested_url=target)}
+        return {"target": _redact_all(target), **check_html(text, headers=hdrs, base_url=final_url, requested_url=target)}
 
     p = Path(target)
     if p.is_dir():
         root_resolved = p.resolve()
         idx = p / "index.html"
         if idx.is_symlink() or not idx.is_file():
-            raise Fail(f"no regular index.html in directory: {target}")
+            raise Fail(f"no regular index.html in directory: {_redact_all(target)}")
         try:
             idx.resolve().relative_to(root_resolved)
         except (ValueError, OSError):
-            raise Fail(f"index.html escapes directory: {target}") from None
+            raise Fail(f"index.html escapes directory: {_redact_all(target)}") from None
         js_texts: dict[str, str] = {}
-        for js in sorted(p.rglob("*.js"))[:40]:
-            if js.is_symlink() or not js.is_file():
-                continue
+        all_js = [j for j in sorted(p.rglob("*.js")) if not j.is_symlink() and j.is_file()]
+        js_skipped = max(0, len(all_js) - 40)
+        for js in all_js[:40]:
             try:
                 js.resolve().relative_to(root_resolved)
                 if js.stat().st_size <= _MAX_BODY_BYTES:
                     js_texts[str(js.relative_to(p))] = js.read_text(errors="replace")
+                else:
+                    js_skipped += 1
             except (ValueError, OSError):
-                continue
-        return {"target": target, **check_html(idx.read_text(errors="replace"), base_dir=p, js_texts=js_texts)}
+                js_skipped += 1
+        return {"target": _redact_all(target), **check_html(idx.read_text(errors="replace"), base_dir=p, js_texts=js_texts, js_skipped=js_skipped)}
     if p.is_file():
-        return {"target": target, **check_html(p.read_text(errors="replace"), base_dir=p.parent)}
-    raise Fail(f"no such file or directory: {target}")
+        return {"target": _redact_all(target), **check_html(p.read_text(errors="replace"), base_dir=p.parent)}
+    raise Fail(f"no such file or directory: {_redact_all(target)}")
 
 
 def render(r: dict) -> str:
     passed = sum(1 for c in r["checks"] if c["ok"])
-    out = [f"ship: {safe_text(r['target'])}: {passed}/{len(r['checks'])} checks passed"]
-    out += [f"  ! {safe_text(f)}" for f in r["flags"]] or ["  nothing flagged"]
+    out = [f"ship: {safe_text(_redact_all(r['target']))}: {passed}/{len(r['checks'])} checks passed"]
+    out += [f"  ! {safe_text(_redact_all(f))}" for f in r["flags"]] or ["  nothing flagged"]
     return "\n".join(out)
