@@ -1232,6 +1232,66 @@ class Tests(unittest.TestCase):
         ):
             self.assertNotIn(clean, by_file, r)
 
+        # Regressions: quoted keys, flow concurrency, token-shaped job id redaction,
+        # subdirectory cwd, symlink skip, heredoc permissions, dispatch input named push,
+        # and echo mentioning actions/deploy-pages.
+        fake_tok = "ghp_" + "A1b2C3d4E5f6" * 3
+        edge = repo(
+            {"sub/keep.txt": "ok\n"},
+            {
+                ".github/workflows/quoted-and-flow.yml": (
+                    "on: push\n"
+                    '"jobs":\n'
+                    f'  "{fake_tok}":\n'
+                    "    runs-on: ubuntu-latest\n"
+                    "    concurrency: { group: pages, cancel-in-progress: true }\n"
+                    "    steps:\n"
+                    f"      - uses: actions/deploy-pages@{sha}\n"
+                ),
+                ".github/workflows/heredoc-and-dispatch.yml": (
+                    "on:\n"
+                    "  workflow_dispatch:\n"
+                    "    inputs:\n"
+                    "      push:\n"
+                    "        type: boolean\n"
+                    "permissions:\n  contents: read\n"
+                    "jobs:\n"
+                    "  check:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 10\n"
+                    "    concurrency: { group: check, cancel-in-progress: true }\n"
+                    "    steps:\n"
+                    f"      - uses: actions/checkout@{sha}\n"
+                    "      - run: |\n"
+                    "          echo actions/deploy-pages@v4\n"
+                    "          permissions: write-all\n"
+                ),
+            },
+        )
+        # Run from subdirectory to prove HEAD/repo_root resolution works regardless of cwd.
+        re_ = audit_check.run("main", DEFAULTS, edge / "sub")
+        eby = {}
+        for f in re_["findings"]:
+            eby.setdefault(f["file"], []).append(f["kind"])
+        self.assertEqual(
+            sorted(eby[".github/workflows/quoted-and-flow.yml"]),
+            ["workflow_missing_concurrency", "workflow_missing_timeout", "workflow_pages_cancel_in_progress"],
+            re_,
+        )
+        self.assertNotIn(".github/workflows/heredoc-and-dispatch.yml", eby, re_)
+        self.assertNotIn(fake_tok, audit_check.render(re_) + json.dumps(re_))
+
+        # Symlink workflow at HEAD is ignored (not followed).
+        sym_repo = repo({"README.md": "hi\n"})
+        target_wf = sym_repo / "target.yml"
+        target_wf.write_text("on: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n")
+        sym_wf = sym_repo / ".github" / "workflows" / "sym.yml"
+        sym_wf.parent.mkdir(parents=True, exist_ok=True)
+        sym_wf.symlink_to(target_wf)
+        subprocess.run(["git", "-C", str(sym_repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(sym_repo), "commit", "-m", "sym"], check=True, stdout=subprocess.DEVNULL)
+        self.assertEqual(audit_check.run("main", DEFAULTS, sym_repo)["findings"], [])
+
     def test_orphans_check_finds_unselected_and_gated_tests_and_reports_undetermined(self):
         import contextlib, io
         from overbuilt import cli

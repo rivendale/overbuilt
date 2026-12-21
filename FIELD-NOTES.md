@@ -139,7 +139,7 @@ Operational traps hit while running browser, build, and GPU checks from coding a
 Across multi-repo CI audits, most red checks came from six repeatable workflow defects rather than product bugs:
 
 - **Missing `concurrency` groups** pile up superseded PR runs and starve shared software-WebGL runners. Set `cancel-in-progress: true` on PR check workflows.
-- **`cancel-in-progress: true` on Pages deploy workflows** breaks `actions/deploy-pages` with `Multiple artifacts named "github-pages"`. Always set `cancel-in-progress: false` on deploy workflows.
+- **`cancel-in-progress: true` on Pages deploy workflows** can cancel an active deploy mid-publish; set `cancel-in-progress: false`. Separately, putting `upload-pages-artifact` and `deploy-pages` in the same job causes `Multiple artifacts named "github-pages"` when re-running a failed deploy after artifact API lag—put `upload-pages-artifact` in its own `build` job with `deploy` depending on it.
 - **Missing job-level `timeout-minutes`** leaves stuck jobs burning the 360-minute default; conversely, undersized caps kill legitimate 30–36 minute software-WebGL browser suites right before completion.
 - **Duplicate heavy suites on both PR and `push: main`** double runner load for doc, asset, or header-only merges. Gate browser suites with `paths-ignore` or run them once on PRs and only on source changes on `main`.
 - **Brittle pixel-exact canvas baselines** break on intentional contrast or art passes; compare structural invariants or update baselines explicitly alongside visual changes.
