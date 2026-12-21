@@ -476,7 +476,7 @@ class Tests(unittest.TestCase):
         wf_dir.mkdir(parents=True, exist_ok=True)
         (wf_dir / "ci.yml").write_text("jobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n")
         subprocess.run(["git", "add", ".github/workflows/ci.yml"], cwd=d, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "unpinned action"], cwd=d, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "unpinned action"], cwd=d, check=True)
         strict_res = subprocess.run(["bash", "-c", script], cwd=d, env={**env, "INPUT_STRICT": "true", "WORDS_TARGETS": ""}, capture_output=True, text=True)
         self.assertEqual(strict_res.returncode, 1, strict_res.stdout + strict_res.stderr)
         self.assertIn("unpinned GitHub Action", strict_res.stdout)
