@@ -34,6 +34,7 @@ class _MetaAndLinksParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.in_title = False
+        self.foreign_depth = 0
         self.title_parts: list[str] = []
         self.description = ""
         self.og_image = ""
@@ -43,6 +44,11 @@ class _MetaAndLinksParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
+        if t in ("svg", "math"):
+            self.foreign_depth += 1
+            return
+        if self.foreign_depth > 0:
+            return
         amap = {k.lower(): (v or "") for k, v in attrs}
         if t == "title":
             self.in_title = True
@@ -55,11 +61,18 @@ class _MetaAndLinksParser(HTMLParser):
             elif prop == "og:image" and content and not self.og_image:
                 self.og_image = content
         elif t == "a":
-            self._cur_href = amap.get("href", "").strip()
-            self._cur_text = []
+            href = amap.get("href", "").strip()
+            if href and not href.lower().startswith("javascript:"):
+                self._cur_href = href
+                self._cur_text = []
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if t in ("svg", "math") and self.foreign_depth > 0:
+            self.foreign_depth -= 1
+            return
+        if self.foreign_depth > 0:
+            return
         if t == "title":
             self.in_title = False
         elif t == "a" and self._cur_href is not None:
@@ -68,6 +81,8 @@ class _MetaAndLinksParser(HTMLParser):
             self._cur_text = []
 
     def handle_data(self, data: str) -> None:
+        if self.foreign_depth > 0:
+            return
         if self.in_title:
             self.title_parts.append(data)
         if self._cur_href is not None:
@@ -85,17 +100,20 @@ def _scan_secrets(text: str) -> list[str]:
 
 
 def _check_og_url(og_url: str, base_url: str) -> tuple[bool, str]:
-    resolved = urllib.parse.urljoin(base_url, og_url)
-    parsed = urllib.parse.urlparse(resolved)
-    if parsed.scheme not in ("http", "https"):
-        return False, f"og:image uses unsupported scheme ({parsed.scheme or 'none'})"
+    try:
+        resolved = urllib.parse.urljoin(base_url, og_url)
+        parsed = urllib.parse.urlparse(resolved)
+    except ValueError as e:
+        return False, f"og:image URL is malformed: {safe_text(str(e))}"
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, f"og:image uses unsupported or incomplete URL ({parsed.scheme or 'none'})"
     req = urllib.request.Request(resolved, method="HEAD", headers={"User-Agent": "overbuilt-ship-check"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            if r.status >= 400:
+            if not (200 <= r.status < 300) or r.status == 204:
                 return False, f"og:image returned HTTP {r.status}: {resolved}"
-            ctype = (r.headers.get("Content-Type") or "").lower()
-            if ctype and not ctype.startswith("image/"):
+            ctype = (r.headers.get("Content-Type") or "").lower().strip()
+            if not ctype.startswith("image/"):
                 return False, f"og:image Content-Type is {ctype!r}, expected image/*"
             return True, resolved
     except (OSError, ValueError, http.client.HTTPException) as e:
@@ -166,7 +184,10 @@ def check_html(
         cors_bad = acao == "*" and acac == "true"
         record("cors", not cors_bad, "clean" if not cors_bad else "Access-Control-Allow-Origin: * with Allow-Credentials: true")
         if base_url and base_url.startswith("https://"):
-            record("hsts", "strict-transport-security" in lh, "present" if "strict-transport-security" in lh else "missing Strict-Transport-Security")
+            hsts = lh.get("strict-transport-security", "")
+            m_age = re.search(r"\bmax-age\s*=\s*(\d+)\b", hsts, re.I)
+            hsts_ok = bool(m_age and int(m_age.group(1)) > 0)
+            record("hsts", hsts_ok, "present" if hsts_ok else "missing or zero max-age Strict-Transport-Security")
         xcto = lh.get("x-content-type-options", "").strip().lower()
         record("nosniff", xcto == "nosniff", "present" if xcto == "nosniff" else "missing X-Content-Type-Options: nosniff")
 

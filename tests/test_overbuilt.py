@@ -1412,6 +1412,7 @@ class Tests(unittest.TestCase):
         }))
 
     def test_ship_check_clean_and_planted_defects(self):
+        from unittest import mock
         from overbuilt import ship_check
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1439,6 +1440,26 @@ class Tests(unittest.TestCase):
             for needle in ("title:", "description:", "og_image:", "privacy_link:", "terms_link:", "contact_link:", "no_stack_trace:", "no_secrets:", "cors:", "nosniff:"):
                 self.assertIn(needle, flagged_text)
             self.assertNotIn("sk_live_1234567890abcdef", flagged_text)
+            # Codex #54 regression cases: SVG title, href-less <a>, 204 og:image, max-age=0 HSTS, invalid IPv6 URL.
+            edge_html = (
+                '<meta name="description" content="Demo">'
+                '<meta property="og:image" content="og.jpg">'
+                '<body><svg><title>Logo</title></svg><a>Privacy Terms Contact</a></body>'
+            )
+            with mock.patch("urllib.request.urlopen") as m_open:
+                resp = m_open.return_value.__enter__.return_value
+                resp.status = 204
+                resp.headers = {}
+                edge = ship_check.check_html(
+                    edge_html,
+                    base_url="https://example.org/",
+                    headers={"Strict-Transport-Security": "max-age=0", "X-Content-Type-Options": "nosniff"},
+                )
+            edge_flags = "\n".join(edge["flags"])
+            for needle in ("title:", "og_image:", "privacy_link:", "terms_link:", "contact_link:", "hsts:"):
+                self.assertIn(needle, edge_flags)
+            malformed = ship_check.check_html(edge_html.replace("og.jpg", "https://[bad"), base_url="https://example.org/")
+            self.assertIn("og_image: og:image URL is malformed", "\n".join(malformed["flags"]))
 
 
 if __name__ == "__main__":
