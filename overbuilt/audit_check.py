@@ -101,9 +101,54 @@ _PROP_KEY_RE = re.compile(r"""^[ \t]+(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([
 _WRITE_ALL_VAL_RE = re.compile(r"""^['\"]?write-all['\"]?$""", re.I)
 _CANCEL_TRUE_LINE_RE = re.compile(r"""^[ \t]+['\"]?cancel-in-progress['\"]?[ \t]*:[ \t]*['\"]?true['\"]?[ \t]*$""", re.I)
 _CANCEL_TRUE_INLINE_RE = re.compile(r"""['\"]?cancel-in-progress['\"]?[ \t]*:[ \t]*['\"]?true['\"]?(?=[ \t,}]|$)""", re.I)
+_WF_USES_RE = re.compile(r"""^[ \t]*(?:-[ \t]+)?(?:"uses"|'uses'|uses)[ \t]*:[ \t]*["']?([^"'\s#]+)["']?[ \t]*$""")
 _TRIGGER_EVENTS = frozenset({"pull_request", "pull_request_target", "push"})
-_TRIGGER_INLINE_RE = re.compile(r"""(?:^|[\s\[{,])['\"]?(pull_request|pull_request_target|push)['\"]?(?=$|[\s\]}:,])""")
 _PAGES_ACTIONS = ("actions/deploy-pages@", "actions/upload-pages-artifact@")
+
+
+def _inline_trigger_names(text: str) -> set[str]:
+    """Return top-level event names from an inline YAML `on:` scalar, sequence, or mapping."""
+    s = text.strip()
+    if (s.startswith("[") and s.endswith("]")) or (s.startswith("{") and s.endswith("}")):
+        is_map = s.startswith("{")
+        inner = s[1:-1]
+        parts: list[str] = []
+        depth = 0
+        quote: str | None = None
+        buf: list[str] = []
+        for ch in inner:
+            if quote:
+                buf.append(ch)
+                if ch == quote:
+                    quote = None
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+            elif ch in "[{":
+                depth += 1
+                buf.append(ch)
+            elif ch in "]}":
+                if depth > 0:
+                    depth -= 1
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                parts.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        if buf:
+            parts.append("".join(buf))
+        names: set[str] = set()
+        for p in parts:
+            item = p.strip()
+            if not item:
+                continue
+            if is_map and ":" in item:
+                item = item.split(":", 1)[0].strip()
+            names.add(item.strip("\"'"))
+        return names
+    return {s.strip("\"'")}
 
 
 def _key_name(m: re.Match[str], start_group: int = 1) -> str:
@@ -113,10 +158,10 @@ def _key_name(m: re.Match[str], start_group: int = 1) -> str:
 def _read_head_workflow(root: Path, path: str) -> list[str] | None:
     """Read a tracked workflow from HEAD, refusing symlinks and avoiding working-tree drift."""
     try:
-        entry = git_bytes(["ls-tree", "HEAD", "--", path], root)
+        entry = git_bytes(["--literal-pathspecs", "ls-tree", "HEAD", "--", path], root)
     except Fail:
         return None
-    if not entry or entry.startswith(b"120000 "):
+    if not entry or not entry.startswith((b"100644 ", b"100755 ")):
         return None
     try:
         raw = git_bytes(["show", f"HEAD:{path}"], root)
@@ -128,20 +173,20 @@ def _read_head_workflow(root: Path, path: str) -> list[str] | None:
 def _has_pr_or_push_trigger(lines: list[str], on_line: int, on_rest: str) -> bool:
     stripped_rest = on_rest.strip()
     if stripped_rest:
-        return bool(_TRIGGER_INLINE_RE.search(stripped_rest))
+        return bool(_inline_trigger_names(stripped_rest) & _TRIGGER_EVENTS)
     child_indent: int | None = None
     for raw in lines[on_line:]:
         clean = _strip_yaml_comment(raw)
         if not clean.strip():
             continue
-        if raw[0] not in (" ", "\t"):
-            break
+        item = clean.strip()
         indent = len(clean) - len(clean.lstrip(" \t"))
+        if indent == 0 and not item.startswith("-"):
+            break
         if child_indent is None:
             child_indent = indent
         if indent != child_indent:
             continue
-        item = clean.strip()
         if item.startswith("-"):
             ev = item[1:].strip().strip("\"'")
             if ev in _TRIGGER_EVENTS:
@@ -221,7 +266,7 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
     # Track Pages actions from actual uses: entries (not substrings inside run: scripts).
     is_pages = False
     for raw in lines:
-        um = _USES_RE.match(_strip_yaml_comment(raw))
+        um = _WF_USES_RE.match(_strip_yaml_comment(raw))
         if um and um.group(1).startswith(_PAGES_ACTIONS):
             is_pages = True
             break
@@ -329,7 +374,7 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
         safe_path = _redact(path)
         for lineno, text in rows:
             if workflow:
-                m = _USES_RE.match(_strip_yaml_comment(text))
+                m = _WF_USES_RE.match(_strip_yaml_comment(text))
                 if m:
                     ref = m.group(1)
                     if "@" in ref and not ref.startswith(("./", "docker://")):

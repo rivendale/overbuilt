@@ -1295,6 +1295,43 @@ class Tests(unittest.TestCase):
         )
         self.assertEqual(audit_check.run("main", DEFAULTS, sym_repo)["findings"], [])
 
+        # Indentless sequence under on:, quoted "uses": for Pages action, and nested inline dispatch mapping.
+        final_edge = repo(
+            {"README.md": "hi\n"},
+            {
+                ".github/workflows/indentless-on.yml": (
+                    "on:\n"
+                    "- push\n"
+                    "jobs:\n"
+                    "  deploy:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 10\n"
+                    "    concurrency: { group: pages, cancel-in-progress: true }\n"
+                    "    steps:\n"
+                    f'      - "uses": actions/deploy-pages@{sha}\n'
+                ),
+                ".github/workflows/inline-dispatch.yml": (
+                    "on: {workflow_dispatch: {inputs: {push: {type: boolean}}}}\n"
+                    "jobs:\n"
+                    "  check:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 10\n"
+                    "    steps:\n"
+                    f"      - uses: actions/checkout@{sha}\n"
+                ),
+            },
+        )
+        fe = audit_check.run("main", DEFAULTS, final_edge)
+        fby = {}
+        for f in fe["findings"]:
+            fby.setdefault(f["file"], []).append(f["kind"])
+        self.assertEqual(
+            sorted(fby[".github/workflows/indentless-on.yml"]),
+            ["workflow_missing_concurrency", "workflow_pages_cancel_in_progress"],
+            fe,
+        )
+        self.assertNotIn(".github/workflows/inline-dispatch.yml", fby, fe)
+
     def test_orphans_check_finds_unselected_and_gated_tests_and_reports_undetermined(self):
         import contextlib, io
         from overbuilt import cli
