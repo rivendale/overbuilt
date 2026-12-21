@@ -1572,6 +1572,49 @@ class Tests(unittest.TestCase):
                 no_sec = next(c for c in cap_res["checks"] if c["check"] == "no_secrets")
                 self.assertFalse(no_sec["ok"])
                 self.assertIn("incomplete JS scan", no_sec["detail"])
+            with tempfile.TemporaryDirectory() as td_big:
+                big_root = Path(td_big)
+                (big_root / "og.jpg").write_bytes(b"\xff\xd8\xff")
+                (big_root / "index.html").write_text(clean)
+                (big_root / "huge.js").write_bytes(b"a" * (ship_check._MAX_BODY_BYTES + 1))
+                big_res = ship_check.run(str(big_root))
+                big_no_sec = next(c for c in big_res["checks"] if c["check"] == "no_secrets")
+                self.assertFalse(big_no_sec["ok"])
+                self.assertIn("incomplete JS scan", big_no_sec["detail"])
+
+            # Secret-bearing URL target must be redacted in success JSON/render and Fail/CLI stderr.
+            from contextlib import redirect_stderr
+            import io
+            from overbuilt import cli
+            secret_tok = "sk_live_target1234567890"
+            secret_url = f"https://example.org/?k={secret_tok}"
+            with mock.patch.object(ship_check, "_open_url") as m_open:
+                resp = m_open.return_value.__enter__.return_value
+                resp.status = 200
+                resp.geturl.return_value = secret_url
+                resp.headers = Message()
+                resp.headers.add_header("Content-Type", "text/html; charset=utf-8")
+                resp.headers.add_header("Strict-Transport-Security", "max-age=31536000")
+                resp.headers.add_header("X-Content-Type-Options", "nosniff")
+                resp.read.return_value = clean.encode("utf-8")
+                succ_res = ship_check.run(secret_url)
+            self.assertNotIn(secret_tok, json.dumps(succ_res))
+            self.assertNotIn(secret_tok, ship_check.render(succ_res))
+            with mock.patch.object(ship_check, "_open_url") as m_open:
+                resp = m_open.return_value.__enter__.return_value
+                resp.read.return_value = b"x" * (ship_check._MAX_BODY_BYTES + 1)
+                with self.assertRaises(Fail) as cm_big:
+                    ship_check.run(secret_url)
+                self.assertNotIn(secret_tok, str(cm_big.exception))
+            with mock.patch.object(ship_check, "_open_url", side_effect=OSError(f"boom {secret_tok}")):
+                with self.assertRaises(Fail) as cm_err:
+                    ship_check.run(secret_url)
+                self.assertNotIn(secret_tok, str(cm_err.exception))
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    rc = cli.main(["ship", "--json", secret_url])
+                self.assertEqual(rc, 2)
+                self.assertNotIn(secret_tok, err_buf.getvalue())
 
             # SSRF / redirect guard blocks non-public IPs and ftp:// redirects.
             for bad_url in ("http://127.0.0.1/", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:127.0.0.1]/", "ftp://example.org/x"):

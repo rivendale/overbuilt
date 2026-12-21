@@ -382,12 +382,12 @@ def run(target: str) -> dict:
             with _open_url(req, timeout=20, allow_origin=allow_origin) as r:
                 raw = r.read(_MAX_BODY_BYTES + 1)
                 if len(raw) > _MAX_BODY_BYTES:
-                    raise Fail(f"response body exceeds {_MAX_BODY_BYTES} bytes: {target}")
+                    raise Fail(f"response body exceeds {_MAX_BODY_BYTES} bytes: {_redact_all(target)}")
                 charset = r.headers.get_content_charset() or "utf-8"
                 hdrs = r.headers
                 final_url = r.geturl()
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise Fail(f"could not fetch {target}: {e}") from None
+            raise Fail(_redact_all(f"could not fetch {target}: {e}")) from None
         try:
             text = raw.decode(charset, "replace")
         except LookupError:
