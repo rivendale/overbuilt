@@ -1866,6 +1866,7 @@ class Tests(unittest.TestCase):
                 "pipx-spec": {"command": "pipx", "args": ["run", "--spec", "unpinned-pkg", "tool==1.0.0"]},
                 "pipx-global": {"command": "pipx", "args": ["--global", "--pip-args", "pinned==1.0.0", "run", "unpinned"]},
                 "pipx-run-pip-args": {"command": "pipx", "args": ["run", "--pip-args", "pkg==1.0.0", "unpinned"]},
+                "repo-git-flag": {"command": "server", "args": ["--repo=git://example.org/tool.git#main"]},
                 "command": {"command": "pnpx", "args": ["unpinned-cmd-name"]},
                 fake_tok: {"command": "bunx", "args": ["secret-srv"]},
             },
@@ -1895,7 +1896,7 @@ class Tests(unittest.TestCase):
         d_bad = repo({"README.md": "hi\n"}, {".mcp.json": bad_mcp, "sub/mcp_config.json": sub_bad, "broken/mcp.json": "{not json"})
         r_bad = audit_check.run("main", DEFAULTS, d_bad)
         kinds = [f for f in r_bad["findings"] if f["kind"] == "unpinned_mcp_server"]
-        self.assertEqual(len(kinds), 31, r_bad["findings"])
+        self.assertEqual(len(kinds), 32, r_bad["findings"])
         for srv_id in ("npx-p-eq-git", "uvx-w-eq-git", "uvx-w-attached-git-subdir"):
             hits = [f for f in kinds if f"MCP server '{srv_id}'" in f["detail"]]
             self.assertEqual(len(hits), 1, hits)

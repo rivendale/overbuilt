@@ -339,7 +339,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         git_tok = cand
                 elif tok.startswith("-") and "=" in tok:
                     flag, val = tok.split("=", 1)
-                    if flag in ("-p", "--package", "--from", "--with", "--spec"):
+                    if flag in ("-p", "--package", "--from", "--with", "--spec") or _is_git_url(val):
                         git_tok = val
                 if _is_git_url(git_tok) and not _is_pinned_git_url(git_tok, style=git_style):
                     out.append({
