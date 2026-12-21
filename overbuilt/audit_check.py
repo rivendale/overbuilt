@@ -45,7 +45,7 @@ def _allowed(path: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
 
-_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+)@")
+_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#\s]+)@")
 
 
 def _redact(text: str) -> str:
@@ -191,8 +191,9 @@ _SHA40_EXACT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _GIT_PATH_PIN_RE = re.compile(r"@[0-9a-fA-F]{40}$")
 _JS_BOOL_FLAGS = frozenset({"-y", "--yes", "-q", "--quiet", "--no-install", "--prefer-offline", "--offline", "-s", "--silent"})
 _JS_VAL_FLAGS = frozenset({"--registry", "--cache", "--userconfig", "--prefix", "--node-options", "--loglevel", "-w", "--workspace"})
-_PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--suffix"})
-_PIPX_LEAD_VAL_FLAGS = frozenset({"--global", "--pip-args"})
+_PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--suffix", "--default-index", "--index", "--with-editable", "--with-requirements"})
+_PIPX_LEAD_VAL_FLAGS = frozenset({"--pip-args"})
+_JS_SHORT_C_BUNDLE_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 
 
 def _is_mcp_config(path: str) -> bool:
@@ -253,20 +254,23 @@ def _is_local_spec(spec: str) -> bool:
     return spec.startswith((".", "/", "~")) or low.startswith("file:")
 
 
-def _is_pinned_git_url(spec: str) -> bool:
+def _is_pinned_git_url(spec: str, *, style: str = "any") -> bool:
     low = spec.lower()
-    raw = spec[4:] if low.startswith("git+") else spec
+    idx = low.find("git+")
+    raw = spec[idx + 4 :] if idx != -1 else spec
     try:
         parsed = urlsplit(raw)
     except ValueError:
         return False
     # npm commit pin: git+https://host/repo.git#<40-hex>
-    if _SHA40_EXACT_RE.fullmatch(parsed.fragment or ""):
-        return True
+    npm_ok = bool(_SHA40_EXACT_RE.fullmatch(parsed.fragment or ""))
     # PEP 508 / uvx commit pin: git+https://host/repo.git@<40-hex> (path only, never userinfo/query)
-    if _GIT_PATH_PIN_RE.search(parsed.path or ""):
-        return True
-    return False
+    py_ok = bool(_GIT_PATH_PIN_RE.search(parsed.path or ""))
+    if style == "npm":
+        return npm_ok
+    if style == "py":
+        return py_ok
+    return npm_ok or py_ok
 
 
 def _is_exact_npm_spec(spec: str) -> bool:
@@ -319,9 +323,17 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
             safe_srv = _redact(srv_name)
             flagged_git: set[str] = set()
 
-            # 1. Any git+ / git:// reference lacking an immutable 40-char commit SHA
+            base = command.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+            base = re.sub(r"\.(?:cmd|exe|bat)$", "", base)
+            git_style = (
+                "npm" if base in ("npx", "pnpx", "bunx", "yarn")
+                else "py" if base in ("uvx", "pipx")
+                else "any"
+            )
+
+            # 1. Any git+ / git:// reference lacking an immutable 40-char commit SHA for this launcher style
             for tok in [command, *arg_list]:
-                if _is_git_url(tok) and not _is_pinned_git_url(tok):
+                if _is_git_url(tok) and not _is_pinned_git_url(tok, style=git_style):
                     flagged_git.add(tok)
                     out.append({
                         "kind": "unpinned_mcp_server",
@@ -332,8 +344,6 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         ),
                     })
 
-            base = command.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
-            base = re.sub(r"\.(?:cmd|exe|bat)$", "", base)
             # 2. JS launchers: npx, pnpx, bunx, yarn dlx
             js_start: int | None = None
             if base in ("npx", "pnpx", "bunx"):
@@ -350,7 +360,11 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         if not saw_pkg and i + 1 < len(arg_list):
                             specs.append(arg_list[i + 1])
                         break
-                    if tok in ("-c", "--call") or tok.startswith("--call="):
+                    if (
+                        tok in ("-c", "--call")
+                        or tok.startswith(("--call=", "-c="))
+                        or _JS_SHORT_C_BUNDLE_RE.fullmatch(tok)
+                    ):
                         out.append({
                             "kind": "unpinned_mcp_server",
                             "file": safe_path,
@@ -359,14 +373,18 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                                 f"MCP server '{safe_srv}' uses {base} '{tok}' shell execution (use an explicit pinned package)"
                             ),
                         })
-                        i += 2 if tok in ("-c", "--call") and i + 1 < len(arg_list) else 1
+                        consume_next = (
+                            (tok in ("-c", "--call") or _JS_SHORT_C_BUNDLE_RE.fullmatch(tok))
+                            and i + 1 < len(arg_list)
+                        )
+                        i += 2 if consume_next else 1
                         continue
                     if tok in ("-p", "--package") and i + 1 < len(arg_list):
                         saw_pkg = True
                         specs.append(arg_list[i + 1])
                         i += 2
                         continue
-                    if tok.startswith("--package="):
+                    if tok.startswith(("--package=", "-p=")):
                         saw_pkg = True
                         specs.append(tok.split("=", 1)[1])
                         i += 1
@@ -381,7 +399,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         specs.append(tok)
                     break
                 for spec in specs:
-                    if spec in flagged_git or _is_local_spec(spec) or (_is_git_url(spec) and _is_pinned_git_url(spec)):
+                    if spec in flagged_git or _is_local_spec(spec) or (_is_git_url(spec) and _is_pinned_git_url(spec, style="npm")):
                         continue
                     if not _is_exact_npm_spec(spec):
                         out.append({
@@ -436,7 +454,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         i += 1
                         continue
                     if tok.startswith("-w") and len(tok) > 2:
-                        specs.append(tok[2:])
+                        specs.append(tok[3:] if tok.startswith("-w=") else tok[2:])
                         i += 1
                         continue
                     if tok in _PY_VAL_FLAGS and i + 1 < len(arg_list):
@@ -449,7 +467,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         specs.append(tok)
                     break
                 for spec in specs:
-                    if spec in flagged_git or _is_local_spec(spec) or (_is_git_url(spec) and _is_pinned_git_url(spec)):
+                    if spec in flagged_git or _is_local_spec(spec) or (_is_git_url(spec) and _is_pinned_git_url(spec, style="py")):
                         continue
                     if not _is_exact_python_spec(spec, allow_at=allow_at):
                         out.append({

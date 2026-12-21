@@ -1840,18 +1840,26 @@ class Tests(unittest.TestCase):
         bad_mcp = json.dumps({
             "mcpServers": {
                 "git-bare": {"command": "uvx", "args": ["git+https://example.com/tool"]},
-                "git-userinfo": {"command": "uvx", "args": ["git+https://user:supersecretpass@example.com/repo.git@main"]},
+                "git-userinfo": {"command": "uvx", "args": ["git+https://user:p@ssword@example.com/repo.git@main"]},
                 "git-query-bypass": {"command": "uvx", "args": [f"git+https://example.com/repo.git@main?x=@{sha}"]},
                 "git-user-bypass": {"command": "uvx", "args": [f"git+https://user@{sha}/repo.git@main"]},
+                "git-pkg-prefix-bypass": {"command": "uvx", "args": [f"pkg@git+https://user@{sha}/repo.git@main"]},
+                "git-py-frag-mismatch": {"command": "uvx", "args": [f"git+https://example.com/repo.git#{sha}"]},
+                "git-npm-at-mismatch": {"command": "npx", "args": ["-y", f"git+https://example.com/repo.git@{sha}"]},
                 "npx-unpinned": {"command": "npx", "args": ["-y", "@scope/mcp-server"]},
                 "npx-cmd": {"command": "npx.cmd", "args": ["-y", "@scope/win-srv"]},
                 "npx-url": {"command": "npx", "args": ["-y", "https://evil.example/server?x=@1.2.3"]},
                 "npx-gh-short": {"command": "npx", "args": ["-y", "github:org/repo@1.2.3"]},
                 "npx-call": {"command": "npx", "args": ["-c", "npx unpinned"]},
+                "npx-call-eq": {"command": "npx", "args": ["-c=npx evil"]},
+                "npx-call-bundle": {"command": "npx", "args": ["-p", "pkg@1.2.3", "-yc", "npx evil"]},
+                "npx-p-eq": {"command": "npx", "args": ["-p=unpinned-p"]},
                 "npx-range": {"command": "npx", "args": ["--package=pkg@^1.2.3", "pkg"]},
                 "uvx-with": {"command": "uvx", "args": ["--from", "pkg==1.0.0", "-w", "unpinned-dep", "tool"]},
+                "uvx-with-editable": {"command": "uvx", "args": ["--with-editable", "./local", "unpinned-pkg"]},
                 "uvx-exe": {"command": "uvx.exe", "args": ["unpinned-mcp"]},
                 "pipx-spec": {"command": "pipx", "args": ["run", "--spec", "unpinned-pkg", "tool==1.0.0"]},
+                "pipx-global": {"command": "pipx", "args": ["--global", "--pip-args", "pinned==1.0.0", "run", "unpinned"]},
                 "command": {"command": "pnpx", "args": ["unpinned-cmd-name"]},
                 fake_tok: {"command": "bunx", "args": ["secret-srv"]},
             },
@@ -1869,6 +1877,8 @@ class Tests(unittest.TestCase):
                 "npx-workspace": {"command": "npx", "args": ["--workspace", "app", "pkg@1.2.3"]},
                 "uvx-pinned": {"command": "uvx", "args": ["tool==0.9.1"]},
                 "uvx-at-pinned": {"command": "uvx", "args": ["tool@1.2.3"]},
+                "uvx-w-eq": {"command": "uvx", "args": ["-w=dep==1.2.3", "tool==1.0.0"]},
+                "uvx-default-index": {"command": "uvx", "args": ["--default-index", "https://pypi.org/simple", "--index", "https://pypi.org/simple", "tool==1.0.0"]},
                 "uvx-from-pinned": {"command": "uvx", "args": ["--from", "pkg==1.0.0", "tool"]},
                 "pipx-quiet-run": {"command": "pipx", "args": ["--quiet", "run", "pkg==1.0.0"]},
                 "local-py": {"command": "python3", "args": ["server.py"]},
@@ -1879,10 +1889,10 @@ class Tests(unittest.TestCase):
         d_bad = repo({"README.md": "hi\n"}, {".mcp.json": bad_mcp, "sub/mcp_config.json": sub_bad, "broken/mcp.json": "{not json"})
         r_bad = audit_check.run("main", DEFAULTS, d_bad)
         kinds = [f for f in r_bad["findings"] if f["kind"] == "unpinned_mcp_server"]
-        self.assertEqual(len(kinds), 17, r_bad["findings"])
+        self.assertEqual(len(kinds), 25, r_bad["findings"])
         rendered = json.dumps(r_bad) + "\n" + audit_check.render(r_bad)
         self.assertNotIn(fake_tok, rendered)
-        self.assertNotIn("supersecretpass", rendered)
+        self.assertNotIn("ssword", rendered)
         self.assertIn("<redacted>", rendered)
         # Verify distinct exact line numbers for duplicate server name "command" and sub/mcp_config.json coverage
         cmd_lines = sorted(f["line"] for f in kinds if "MCP server 'command'" in f["detail"])
