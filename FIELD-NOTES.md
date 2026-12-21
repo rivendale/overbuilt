@@ -152,3 +152,12 @@ Blind benchmark evidence ([Bug Hunt Bench](https://bughunt.productcompass.pm/), 
 - **Fast mid-tier coding models** (e.g., Gemini Helium: 43.3–45.0/105 fixed in 13.7–17.0 min at $0.20–$0.24/bug) outperform older frontier models (e.g., Opus 5.5 max: 41.7/105 in 66.9 min at $1.40/bug) at ~4–5× higher speed and ~6× lower cost.
 - **Deep frontier models** (e.g., GPT-6.3 Astra max: 64.7/105 in 54.3 min at $27.16 list; Gemini 4 Neon xhigh: 60.4/105 in 69.1 min at $34.13) earn their cost only when hard reasoning pays back: architecture specs, stubborn multi-file bugs, and cold diff review.
 - **Practical routing:** default everyday builds, Three.js scene iteration, and test-harness work to fast mid-tier models; escalate to max-effort frontier only on plan lock, repeated failure, or final review.
+
+### Staged artifact gates, micro-authoring tools & decision traces
+
+Patterns adopted from multi-repo agent audits and 3D/game asset pipelines to catch defects early without growing prose rules:
+
+- **Isolate multi-stage artifacts before wiring:** Split generation/rigging, animation, and visual effects (or structural layout vs. styling) into sequential passes with an automated multi-angle visual gate between stages—for example, a 10-second 360° orbit video and labeled 8-angle sheet on unanimated `.glb` assets—so silhouette, seam, or UV flaws cannot hide behind motion or shaders.
+- **Intermediate code & dev-only micro-authoring tools:** Prefer inspectable code representations for complex assets and layouts so agents verify geometry and invariants before export. When creative tuning repeats (routes, curves, camera presets, expressions), ship a small dev-only browser tool (`import.meta.env.DEV`, absent from production builds) emitting canonical JSON rather than burning dozens of prompt iterations.
+- **Turn workflow failures into live evals:** Whenever an agent or CI run slips (stale counts, silent fallback, unpinned MCP server, broken wording claim), add one deterministic planted-defect test or schema assertion instead of stacking another rule into `AGENTS.md`.
+- **Lightweight decision-integrity traces:** For local agent guard hooks, append-only `0o600` (`O_NOFOLLOW`) redacted JSONL traces (`{timestamp, tool, redacted_args, guard_rule, verdict}`, never raw file bodies or secrets) give fast incident replay without heavy observability infrastructure.
