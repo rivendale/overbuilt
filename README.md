@@ -211,6 +211,8 @@ break_fail_codes = [1]               # exit codes that mean "a test failed"; [] 
 review_words_per_changed_line = 10   # before `process` flags a pull request
 agent_rule_line_budget = 100         # lines per agent instruction file before `rules` flags it
 agent_rule_files = ["AGENTS.md", "CLAUDE.md"] # root-relative files `rules` checks
+design_rule_line_budget = 200        # lines per DESIGN.md file before `rules` flags it
+design_rule_files = ["DESIGN.md"]    # root-relative design files `rules` checks for YAML front matter (delimiter + key: entries) and budget
 words_never_flag = [                 # required phrases `words` never flags (case-insensitive substring)
   "not investment advice", "member fdic", "privacy policy", "last updated",
 ]
