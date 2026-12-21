@@ -13,6 +13,7 @@ import fnmatch
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .common import Fail, added_lines, changed_files, git_bytes, repo_root, safe_text
 
@@ -44,9 +45,13 @@ def _allowed(path: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
 
+_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+)@")
+
+
 def _redact(text: str) -> str:
     """Replace any secret-shaped substring before a value can enter text or JSON output."""
     out = _PRIVATE_KEY_RE.sub("<redacted>", text)
+    out = _URL_USERINFO_RE.sub(r"\1<redacted>@", out)
     for _, rx in _TOKEN_PATTERNS:
         out = rx.sub("<redacted>", out)
     return out
@@ -178,28 +183,90 @@ def _read_head_workflow(root: Path, path: str) -> list[str] | None:
 
 
 _MCP_CONFIG_NAMES = frozenset({".mcp.json", "mcp.json", "mcp_config.json"})
+_EXACT_NPM_NAME_RE = re.compile(r"^(?:@[A-Za-z0-9._~-]+/)?[A-Za-z0-9._~-]+$")
 _EXACT_NPM_VER_RE = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 _EXACT_PY_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]+\])?==[0-9][A-Za-z0-9.+_-]*$")
-_GIT_PIN_RE = re.compile(r"@[0-9a-fA-F]{40}(?:[#/?&]|$)")
+_EXACT_UVX_AT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]+\])?@v?[0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9.+-]*)?$")
+_SHA40_EXACT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_GIT_PATH_PIN_RE = re.compile(r"@[0-9a-fA-F]{40}$")
 _JS_BOOL_FLAGS = frozenset({"-y", "--yes", "-q", "--quiet", "--no-install", "--prefer-offline", "--offline", "-s", "--silent"})
-_JS_VAL_FLAGS = frozenset({"-c", "--call", "--registry", "--cache", "--userconfig", "--prefix", "--node-options"})
-_PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--spec", "--suffix"})
+_JS_VAL_FLAGS = frozenset({"--registry", "--cache", "--userconfig", "--prefix", "--node-options", "--loglevel", "-w", "--workspace"})
+_PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--suffix"})
+_PIPX_LEAD_VAL_FLAGS = frozenset({"--global", "--pip-args"})
 
 
 def _is_mcp_config(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower() in _MCP_CONFIG_NAMES
 
 
-def _find_json_key_line(lines: list[str], key: str) -> int:
-    needle = re.compile(r'"' + re.escape(key) + r'"[ \t]*:')
-    for idx, line in enumerate(lines, 1):
-        if needle.search(line):
-            return idx
-    return 1
+def _json_line_map(text: str) -> dict[tuple[str, str], int]:
+    """Map (container_key, server_name) -> 1-indexed line number using JSON token spans."""
+    dec = json.JSONDecoder()
+    mapping: dict[tuple[str, str], int] = {}
+
+    def skip_ws(pos: int) -> int:
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        return pos
+
+    pos = skip_ws(0)
+    if pos >= len(text) or text[pos] != "{":
+        return mapping
+    pos = skip_ws(pos + 1)
+    while pos < len(text) and text[pos] != "}":
+        key, pos = dec.raw_decode(text, pos)
+        pos = skip_ws(pos)
+        if pos >= len(text) or text[pos] != ":":
+            break
+        pos = skip_ws(pos + 1)
+        if key in ("mcpServers", "servers") and pos < len(text) and text[pos] == "{":
+            inner = skip_ws(pos + 1)
+            while inner < len(text) and text[inner] != "}":
+                s_start = inner
+                s_key, inner = dec.raw_decode(text, inner)
+                line_no = text.count("\n", 0, s_start) + 1
+                mapping[(key, s_key)] = line_no
+                inner = skip_ws(inner)
+                if inner >= len(text) or text[inner] != ":":
+                    break
+                inner = skip_ws(inner + 1)
+                _, inner = dec.raw_decode(text, inner)
+                inner = skip_ws(inner)
+                if inner < len(text) and text[inner] == ",":
+                    inner = skip_ws(inner + 1)
+            pos = inner + 1 if inner < len(text) and text[inner] == "}" else inner
+        else:
+            _, pos = dec.raw_decode(text, pos)
+        pos = skip_ws(pos)
+        if pos < len(text) and text[pos] == ",":
+            pos = skip_ws(pos + 1)
+    return mapping
 
 
-def _is_local_or_git(spec: str) -> bool:
-    return spec.startswith((".", "/", "~", "file:")) or "git+" in spec.lower()
+def _is_git_url(spec: str) -> bool:
+    low = spec.lower()
+    return "git+" in low or low.startswith("git://")
+
+
+def _is_local_spec(spec: str) -> bool:
+    low = spec.lower()
+    return spec.startswith((".", "/", "~")) or low.startswith("file:")
+
+
+def _is_pinned_git_url(spec: str) -> bool:
+    low = spec.lower()
+    raw = spec[4:] if low.startswith("git+") else spec
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    # npm commit pin: git+https://host/repo.git#<40-hex>
+    if _SHA40_EXACT_RE.fullmatch(parsed.fragment or ""):
+        return True
+    # PEP 508 / uvx commit pin: git+https://host/repo.git@<40-hex> (path only, never userinfo/query)
+    if _GIT_PATH_PIN_RE.search(parsed.path or ""):
+        return True
+    return False
 
 
 def _is_exact_npm_spec(spec: str) -> bool:
@@ -212,7 +279,16 @@ def _is_exact_npm_spec(spec: str) -> bool:
         at = spec.find("@")
     if at == -1:
         return False
-    return bool(_EXACT_NPM_VER_RE.fullmatch(spec[at + 1 :]))
+    pkg_name, version = spec[:at], spec[at + 1 :]
+    if not _EXACT_NPM_NAME_RE.fullmatch(pkg_name):
+        return False
+    return bool(_EXACT_NPM_VER_RE.fullmatch(version))
+
+
+def _is_exact_python_spec(spec: str, *, allow_at: bool) -> bool:
+    if _EXACT_PY_SPEC_RE.fullmatch(spec):
+        return True
+    return allow_at and bool(_EXACT_UVX_AT_RE.fullmatch(spec))
 
 
 def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
@@ -225,7 +301,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
         return []
     if not isinstance(data, dict):
         return []
-    lines = text.splitlines()
+    line_map = _json_line_map(text)
     out: list[dict] = []
     for container_key in ("mcpServers", "servers"):
         servers = data.get(container_key)
@@ -239,24 +315,25 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
             if not isinstance(command, str):
                 continue
             arg_list = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
-            line_no = _find_json_key_line(lines, srv_name)
+            line_no = line_map.get((container_key, srv_name), 1)
             safe_srv = _redact(srv_name)
             flagged_git: set[str] = set()
 
-            # 1. Any git+ reference lacking an immutable 40-char commit SHA
+            # 1. Any git+ / git:// reference lacking an immutable 40-char commit SHA
             for tok in [command, *arg_list]:
-                if "git+" in tok.lower() and not _GIT_PIN_RE.search(tok):
+                if _is_git_url(tok) and not _is_pinned_git_url(tok):
                     flagged_git.add(tok)
                     out.append({
                         "kind": "unpinned_mcp_server",
                         "file": safe_path,
                         "line": line_no,
                         "detail": _redact(
-                            f"MCP server '{safe_srv}' uses unpinned git+ dependency '{tok}' (pin to a 40-char commit SHA)"
+                            f"MCP server '{safe_srv}' uses unpinned git dependency '{tok}' (pin to a 40-char commit SHA)"
                         ),
                     })
 
             base = command.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+            base = re.sub(r"\.(?:cmd|exe|bat)$", "", base)
             # 2. JS launchers: npx, pnpx, bunx, yarn dlx
             js_start: int | None = None
             if base in ("npx", "pnpx", "bunx"):
@@ -273,6 +350,17 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         if not saw_pkg and i + 1 < len(arg_list):
                             specs.append(arg_list[i + 1])
                         break
+                    if tok in ("-c", "--call") or tok.startswith("--call="):
+                        out.append({
+                            "kind": "unpinned_mcp_server",
+                            "file": safe_path,
+                            "line": line_no,
+                            "detail": _redact(
+                                f"MCP server '{safe_srv}' uses {base} '{tok}' shell execution (use an explicit pinned package)"
+                            ),
+                        })
+                        i += 2 if tok in ("-c", "--call") and i + 1 < len(arg_list) else 1
+                        continue
                     if tok in ("-p", "--package") and i + 1 < len(arg_list):
                         saw_pkg = True
                         specs.append(arg_list[i + 1])
@@ -293,7 +381,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         specs.append(tok)
                     break
                 for spec in specs:
-                    if spec in flagged_git or _is_local_or_git(spec):
+                    if spec in flagged_git or _is_local_spec(spec) or (_is_git_url(spec) and _is_pinned_git_url(spec)):
                         continue
                     if not _is_exact_npm_spec(spec):
                         out.append({
@@ -305,12 +393,26 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                             ),
                         })
 
-            # 3. Python launchers: uvx, pipx [run]
+            # 3. Python launchers: uvx, pipx [flags...] run
             py_start: int | None = None
+            allow_at = base == "uvx"
             if base == "uvx":
                 py_start = 0
             elif base == "pipx":
-                py_start = 1 if arg_list and arg_list[0] == "run" else 0
+                j = 0
+                while j < len(arg_list):
+                    tok = arg_list[j]
+                    if tok in _PIPX_LEAD_VAL_FLAGS and j + 1 < len(arg_list):
+                        j += 2
+                        continue
+                    if tok.startswith("-"):
+                        j += 1
+                        continue
+                    if tok == "run":
+                        py_start = j + 1
+                    else:
+                        py_start = j
+                    break
             if py_start is not None:
                 specs = []
                 saw_from = False
@@ -321,16 +423,20 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         if not saw_from and i + 1 < len(arg_list):
                             specs.append(arg_list[i + 1])
                         break
-                    if tok in ("--from", "--with") and i + 1 < len(arg_list):
-                        if tok == "--from":
+                    if tok in ("--from", "--with", "--spec", "-w") and i + 1 < len(arg_list):
+                        if tok in ("--from", "--spec"):
                             saw_from = True
                         specs.append(arg_list[i + 1])
                         i += 2
                         continue
-                    if tok.startswith(("--from=", "--with=")):
-                        if tok.startswith("--from="):
+                    if tok.startswith(("--from=", "--with=", "--spec=")):
+                        if tok.startswith(("--from=", "--spec=")):
                             saw_from = True
                         specs.append(tok.split("=", 1)[1])
+                        i += 1
+                        continue
+                    if tok.startswith("-w") and len(tok) > 2:
+                        specs.append(tok[2:])
                         i += 1
                         continue
                     if tok in _PY_VAL_FLAGS and i + 1 < len(arg_list):
@@ -343,9 +449,9 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                         specs.append(tok)
                     break
                 for spec in specs:
-                    if spec in flagged_git or _is_local_or_git(spec):
+                    if spec in flagged_git or _is_local_spec(spec) or (_is_git_url(spec) and _is_pinned_git_url(spec)):
                         continue
-                    if not _EXACT_PY_SPEC_RE.fullmatch(spec):
+                    if not _is_exact_python_spec(spec, allow_at=allow_at):
                         out.append({
                             "kind": "unpinned_mcp_server",
                             "file": safe_path,
