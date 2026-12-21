@@ -193,7 +193,7 @@ _JS_BOOL_FLAGS = frozenset({"-y", "--yes", "-q", "--quiet", "--no-install", "--p
 _JS_VAL_FLAGS = frozenset({"--registry", "--cache", "--userconfig", "--prefix", "--node-options", "--loglevel", "-w", "--workspace"})
 _PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--suffix", "--default-index", "--index", "--with-editable", "--with-requirements", "--pip-args"})
 _PIPX_LEAD_VAL_FLAGS = frozenset({"--pip-args"})
-_JS_SHORT_C_BUNDLE_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*(?:=.*)?$")
+_JS_SHORT_C_BUNDLE_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*(?:=.*)?$", re.S)
 
 
 def _is_mcp_config(path: str) -> bool:
@@ -333,10 +333,14 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
             # 1. Any git+ / git:// reference lacking an immutable 40-char commit SHA for this launcher style
             for tok in [command, *arg_list]:
                 git_tok = tok
-                if tok.startswith("-") and "=" in tok:
-                    git_tok = tok.split("=", 1)[1]
-                elif tok.startswith("-w") and len(tok) > 2 and _is_git_url(tok[2:]):
-                    git_tok = tok[2:]
+                if tok.startswith("-w") and len(tok) > 2:
+                    cand = tok[3:] if tok.startswith("-w=") else tok[2:]
+                    if _is_git_url(cand):
+                        git_tok = cand
+                elif tok.startswith("-") and "=" in tok:
+                    flag, val = tok.split("=", 1)
+                    if flag in ("-p", "--package", "--from", "--with", "--spec"):
+                        git_tok = val
                 if _is_git_url(git_tok) and not _is_pinned_git_url(git_tok, style=git_style):
                     out.append({
                         "kind": "unpinned_mcp_server",

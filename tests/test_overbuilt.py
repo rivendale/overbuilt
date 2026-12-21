@@ -1854,11 +1854,13 @@ class Tests(unittest.TestCase):
                 "npx-call-eq": {"command": "npx", "args": ["-c=npx evil"]},
                 "npx-call-bundle": {"command": "npx", "args": ["-p", "pkg@1.2.3", "-yc", "npx evil"]},
                 "npx-call-bundle-eq": {"command": "npx", "args": ["-p", "pkg@1.2.3", "-yc=npx evil"]},
+                "npx-call-bundle-nl": {"command": "npx", "args": ["-yc=echo a\nevil", "pkg@1.2.3"]},
                 "npx-p-eq": {"command": "npx", "args": ["-p=unpinned-p"]},
                 "npx-p-eq-git": {"command": "npx", "args": ["-p=git+https://example.org/tool.git#main", "tool"]},
                 "npx-range": {"command": "npx", "args": ["--package=pkg@^1.2.3", "pkg"]},
                 "uvx-with": {"command": "uvx", "args": ["--from", "pkg==1.0.0", "-w", "unpinned-dep", "tool"]},
                 "uvx-w-eq-git": {"command": "uvx", "args": ["-w=git+https://example.org/lib.git@main", "tool==1.0.0"]},
+                "uvx-w-attached-git-subdir": {"command": "uvx", "args": ["-wgit+https://example.org/lib.git@main#subdirectory=src", "tool==1.0.0"]},
                 "uvx-with-editable": {"command": "uvx", "args": ["--with-editable", "./local", "unpinned-pkg"]},
                 "uvx-exe": {"command": "uvx.exe", "args": ["unpinned-mcp"]},
                 "pipx-spec": {"command": "pipx", "args": ["run", "--spec", "unpinned-pkg", "tool==1.0.0"]},
@@ -1893,8 +1895,8 @@ class Tests(unittest.TestCase):
         d_bad = repo({"README.md": "hi\n"}, {".mcp.json": bad_mcp, "sub/mcp_config.json": sub_bad, "broken/mcp.json": "{not json"})
         r_bad = audit_check.run("main", DEFAULTS, d_bad)
         kinds = [f for f in r_bad["findings"] if f["kind"] == "unpinned_mcp_server"]
-        self.assertEqual(len(kinds), 29, r_bad["findings"])
-        for srv_id in ("npx-p-eq-git", "uvx-w-eq-git"):
+        self.assertEqual(len(kinds), 31, r_bad["findings"])
+        for srv_id in ("npx-p-eq-git", "uvx-w-eq-git", "uvx-w-attached-git-subdir"):
             hits = [f for f in kinds if f"MCP server '{srv_id}'" in f["detail"]]
             self.assertEqual(len(hits), 1, hits)
             self.assertIn("pin to a 40-char commit SHA", hits[0]["detail"])
