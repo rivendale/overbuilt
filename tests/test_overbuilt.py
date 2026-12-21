@@ -1411,6 +1411,35 @@ class Tests(unittest.TestCase):
             "ready_to_merge_minutes": {"median": None, "worst": []}, "waiting_share_median": None,
         }))
 
+    def test_ship_check_clean_and_planted_defects(self):
+        from overbuilt import ship_check
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "og.jpg").write_bytes(b"\xff\xd8\xff")
+            clean = (
+                "<!doctype html><head><title>Demo</title>"
+                '<meta name="description" content="Demo app">'
+                '<meta property="og:image" content="og.jpg"></head>'
+                '<body><a href="/privacy">Privacy</a><a href="/tos">Terms</a>'
+                '<a href="mailto:team@example.com">Email</a></body>'
+            )
+            ok = ship_check.check_html(
+                clean,
+                base_dir=root,
+                headers={"Strict-Transport-Security": "max-age=31536000", "X-Content-Type-Options": "nosniff"},
+            )
+            self.assertEqual(ok["flags"], [])
+            bad_html = "<html><body>Traceback (most recent call last): boom sk_live_1234567890abcdef</body></html>"
+            bad = ship_check.check_html(
+                bad_html,
+                base_dir=root,
+                headers={"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Credentials": "true"},
+            )
+            flagged_text = "\n".join(bad["flags"])
+            for needle in ("title:", "description:", "og_image:", "privacy_link:", "terms_link:", "contact_link:", "no_stack_trace:", "no_secrets:", "cors:", "nosniff:"):
+                self.assertIn(needle, flagged_text)
+            self.assertNotIn("sk_live_1234567890abcdef", flagged_text)
+
 
 if __name__ == "__main__":
     unittest.main()

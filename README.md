@@ -6,7 +6,7 @@ Coding agents finish the task and then keep going. They add a tenth test for the
 step for a one-line change, and a paragraph on the page explaining how the page was made. Each addition
 looks responsible. Together they slow every later change and bury what matters.
 
-`overbuilt` has seven checks for what was overbuilt and prints what it found. It decides nothing for you.
+`overbuilt` has eight checks for what was overbuilt and prints what it found. It decides nothing for you.
 
 | Check | Question it answers |
 |---|---|
@@ -17,6 +17,7 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
 | `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, or known token shapes? |
+| `overbuilt ship` | Does a public page/build carry metadata, `og:image`, privacy/terms/contact links, safe headers, and zero exposed stacks or secrets? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
 

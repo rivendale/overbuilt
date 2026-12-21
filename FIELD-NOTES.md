@@ -119,3 +119,14 @@ for repo in sys.argv[1:]:  # owner/name
           f'more test than code in {sum(1 for r in rows if r[1] > r[0])}, '
           f'median review words per changed line {st.median(r[4] / max(1, sum(r[:3])) for r in rows):.1f}')
 ```
+
+## 9. Anti-hang & headless verification hygiene
+
+Operational traps hit while running browser, build, and GPU checks from coding agents:
+
+- **Wrap every browser, build, preview-server, and network call in OS `timeout -k 5 <N>s`.** Runner-level timeouts leave orphaned Chromium or dev-server children pinning pipes and RAM.
+- **Launch local preview servers directly (`./node_modules/.bin/vite`, never `npx`) in their own process group** (`detached: true`, `stdio: "ignore"`), terminate the full process group (`kill -- -$PGID` / `process.kill(-pid, "SIGTERM")`) in `finally`/`trap`, and end scripts explicitly with `process.exit(0)`.
+- **Never run two software-WebGL (SwiftShader) browsers concurrently** on one workstation; serialize headless GPU captures and close temporary CDP ports when done.
+- **Isolate headless swapchain overhead before tuning shaders.** On headless Windows D3D11 SSH sessions, `gl.clear()` alone can dominate frame time (~25 ms per frame) even when the 3D scene adds under 2 ms; run a bare `clear()` vs. no-`clear()` micro-probe before chasing rendering regressions.
+- **Avoid double-running full suites locally and in CI.** Keep local `pre-push` diff-scoped (skipping workspace test suites on workflow/doc-only diffs) and reserve full suites for CI.
+- **Check static `permissions.ask` lists alongside dynamic hook guards** when auditing approval fatigue — static rules silently override dynamic hook auto-allows.

@@ -55,3 +55,22 @@ Many cross-screen bugs in agent-built apps are not missing math—they come from
 - **One canonical fact store:** Keep typed domain facts—with their source and timestamp—in one place.
 - **Small pure calculators:** Compute derived numbers with small, stateless functions that read only those canonical facts instead of re-deriving inputs inside UI panels or scenario scripts.
 - **One inspection protocol:** Expose a single read/drive interface so automated checks and agents verify the exact state a user sees.
+
+## 9. Agent-friendly without overbuilding
+When preparing a repository for coding agents, separate Day-1 high-leverage defaults from tooling that only pays off after measured friction:
+
+- **Day-1 defaults (low upkeep):** short context files (`<= 100` lines, checked by `overbuilt rules`), headless CLI commands with deterministic output, text-first configs/data/fixtures, fast diff-scoped local checks paired with full CI suites, and planted-defect tests on critical gates.
+- **Add only after measured friction:** custom MCP servers (prefer a small `--json` CLI script for single-repo work), heavy workflow scaffolding, and sprawling browser E2E suites (focus E2E on multi-step stateful flows such as auth, checkout, or multiplayer host migration). If scaffolding generates more PRs than the product it serves, trim it back.
+
+## 10. Pre-ship reality check
+Run this ten-item check before announcing a public app or game (pairs with Section 4, Real-use read):
+1. **Logged-out incognito + fresh account:** full entry/signup flow works without stale cache or admin cookies.
+2. **Double-click & retry idempotency:** forms, purchases, and mutating actions behave cleanly when clicked twice.
+3. **Slow, empty, or down dependencies:** loading/empty states exist, long AI responses stream, and provider outages fail cleanly without stack traces.
+4. **Hard spend caps & rate limits:** per-user limits on AI/signup/room-creation routes plus provider-level monthly spend caps.
+5. **Real mobile devices:** check both mobile Safari and a narrow/budget Android device (touch release, memory, audio unlock).
+6. **OG unfurl & metadata:** `<title>`, description, and live `og:image` verified (`overbuilt ship` plus an X/social preview).
+7. **Privacy, terms, deletion & contact:** linked from the app itself (not only a directory), matching actual data/analytics behavior, with working SPF/DKIM/DMARC.
+8. **Backup restore drill:** at least one non-destructive restore from backup into a throwaway database/container.
+9. **Rollback under 5 minutes:** one documented command to roll back the web app, API/Worker, and schema change.
+10. **Viral cost sanity check:** know rough cost per active user (bandwidth, DB, AI tokens, Durable Objects/serverless) if traffic spikes 100×.
