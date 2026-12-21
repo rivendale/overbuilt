@@ -1834,6 +1834,63 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(Fail):
                     ship_check.run("HTTPS://example.org/")
 
+    def test_audit_flags_unpinned_mcp_servers_and_allows_pinned(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        fake_tok = "ghp_" + ("A1b2C3d4" * 5)
+        bad_mcp = json.dumps({
+            "mcpServers": {
+                "git-bare": {"command": "uvx", "args": ["git+https://example.com/tool"]},
+                "git-branch": {"command": "uvx", "args": ["git+https://example.com/tool@main"]},
+                "npx-unpinned": {"command": "npx", "args": ["-y", "@scope/mcp-server"]},
+                "npx-latest": {"command": "npx", "args": ["pkg@latest"]},
+                "npx-range": {"command": "npx", "args": ["--package=pkg@^1.2.3", "pkg"]},
+                "uvx-range": {"command": "uvx", "args": ["tool>=1.0"]},
+                "uvx-from": {"command": "uvx", "args": ["--from", "unpinned-pkg", "tool"]},
+                fake_tok: {"command": "npx", "args": ["-y", "secret-srv"]},
+            },
+            "servers": {
+                "yarn-dlx": {"command": "yarn", "args": ["dlx", "foo"]},
+            },
+        }, indent=2) + "\n"
+        good_mcp = json.dumps({
+            "mcpServers": {
+                "git-pinned": {"command": "uvx", "args": [f"git+https://example.com/tool@{sha}"]},
+                "npx-pinned": {"command": "npx", "args": ["-y", "@scope/mcp-server@1.2.3"]},
+                "npx-pkg-pinned": {"command": "npx", "args": ["--package=pkg@1.2.3", "pkg"]},
+                "uvx-pinned": {"command": "uvx", "args": ["tool==0.9.1"]},
+                "uvx-from-pinned": {"command": "uvx", "args": ["--from", "pkg==1.0.0", "tool"]},
+                "local-py": {"command": "python3", "args": ["server.py"]},
+                "http-srv": {"url": "https://example.org/mcp"},
+            },
+        }, indent=2) + "\n"
+        d_bad = repo({"README.md": "hi\n"}, {".mcp.json": bad_mcp, "broken/mcp_config.json": "{not json"})
+        r_bad = audit_check.run("main", DEFAULTS, d_bad)
+        kinds = [f for f in r_bad["findings"] if f["kind"] == "unpinned_mcp_server"]
+        self.assertEqual(len(kinds), 9, r_bad["findings"])
+        rendered = json.dumps(r_bad) + "\n" + audit_check.render(r_bad)
+        self.assertNotIn(fake_tok, rendered)
+        self.assertIn("<redacted>", rendered)
+
+        d_good = repo({"README.md": "hi\n"}, {".cursor/mcp.json": good_mcp})
+        r_good = audit_check.run("main", DEFAULTS, d_good)
+        self.assertEqual(r_good["findings"], [], r_good["findings"])
+
+        # audit_allow_paths respected
+        r_skip = audit_check.run("main", dict(DEFAULTS, audit_allow_paths=[".mcp.json", "broken/**"]), d_bad)
+        self.assertEqual(r_skip["findings"], [], r_skip["findings"])
+
+        # Symlink .mcp.json refused safely
+        d_sym = repo({"README.md": "hi\n"}, {"target.json": bad_mcp})
+        g_sym = lambda *a: subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+            cwd=d_sym, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        (d_sym / ".mcp.json").symlink_to("target.json")
+        g_sym("add", ".mcp.json")
+        g_sym("commit", "-q", "-m", "symlink mcp config")
+        r_sym = audit_check.run("main", DEFAULTS, d_sym)
+        self.assertEqual([f for f in r_sym["findings"] if f["kind"] == "unpinned_mcp_server"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

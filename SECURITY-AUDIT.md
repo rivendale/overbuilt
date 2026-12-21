@@ -30,7 +30,7 @@ In incidents observed by the UK NCSC, agentic offensive frameworks did not rely 
    - Classify fields → scope tool schemas to minimal needed fields → cap response sizes → enforce boundary middleware → sanitize logs → add **canary-PII CI tests** that fail if synthetic marker records leak through any tool output.
    - Reference: InfoQ, [*Privacy-Aware MCP Servers Runbook*](https://www.infoq.com/articles/privacy-aware-mcp-servers-runbook).
 4. **Capability-scoped agent sandboxes:** Give autonomous agents an explicit **allow-list** of capabilities and a hard **deny-list** (no production deploys, wallets/keys, secrets, arbitrary network/code exec) with runtime schema validation on every command and deterministic, replayable transcripts.
-5. **Supply chain & license pinning:** Pin GitHub Actions, install scripts, and borrowed tools to reviewed full commit SHAs (never mutable `@main` or floating tags in security-sensitive workflows). Verify licenses (MIT / Apache-2.0 / BSD vs. GPL / commercial restrictions) before reusing code or model weights.
+5. **Supply chain & license pinning:** Pin GitHub Actions, MCP server declarations (`uvx`/`npx`/`git+` in `.mcp.json` / `mcp_config.json`), install scripts, and borrowed tools to reviewed full commit SHAs or exact versions (never mutable `@main`, `@latest`, or floating ranges in security-sensitive configs). Verify licenses (MIT / Apache-2.0 / BSD vs. GPL / commercial restrictions) before reusing code or model weights. Adversaries actively poison external libraries and MCP tools that coding agents pull in automatically.
 
 ## 3. Planted-defect evaluation
 
@@ -45,14 +45,14 @@ Regex filters and system-prompt rules are probabilistic; attackers bypass them w
 | Stage | Domain | Deterministic cage / infrastructure control |
 | --- | --- | --- |
 | 1 | LLM threat vectors & prompt injection | Treat all user, web, email, and repo text as untrusted data; separate control plane from data plane and test multi-turn attacks (e.g., Crescendo). |
-| 2 | Agentic security & MCP tool poisoning | Intercepting tool-call proxy with strict JSON-RPC schema validation, allow-listed verbs, and zero-trust blast-radius caps. |
+| 2 | Agentic security & MCP tool poisoning | Intercepting tool-call proxy with strict JSON-RPC schema validation, allow-listed verbs, descriptor hash pinning (rug-pull defense), and zero-trust blast-radius caps. |
 | 3 | Data privacy, PII & cryptography | Pre/post-flight tokenization middleware (swap SSNs/cards for deterministic UUIDs before inference, restore after) with append-only audit logs; TEEs for regulated workloads. |
 | 4 | RAG security & data exfiltration | Enforce document-level RBAC in the retriever query *before* ranking or context assembly—never in the prompt. |
 | 5 | Automated red teaming & fuzzing | Continuous CI fuzz gates (e.g., [NVIDIA garak](https://github.com/NVIDIA/garak), [Microsoft PyRIT](https://github.com/Azure/PyRIT)) failing PRs if jailbreak rate exceeds threshold. |
-| 6 | Non-human identity & agent auth | Ephemeral, narrowly scoped read-only credentials (OAuth2 machine flows, SPIFFE/SPIRE, short-lived JWTs) brokered per task—no master keys. |
-| 7 | AI supply chain & model integrity | AI-SBOM, cryptographic hash/signature verification on weights, safe formats (safetensors over pickle), and SHA-pinned CI actions. |
+| 6 | Non-human identity & agent auth | **Beyond Zero** transaction-level trust (Heather Adkins, Google Cloud 2027 Security Forecast, Nov 2026): first-class least-privileged agent identities and point-in-time per-transaction authorization (ephemeral OAuth2 machine flows, SPIFFE/SPIRE, short-lived JWTs) — no shared human service accounts or master keys. |
+| 7 | AI supply chain & model integrity | AI-SBOM, cryptographic hash/signature verification on weights, safe formats (safetensors over pickle), SHA-pinned CI actions, and pinned MCP server sources (`overbuilt audit` flags unpinned `git+`/`npx`/`uvx` entries). |
 | 8 | Guardrails & output validation | Network-layer output proxy combining grammar-constrained decoding (CFG) and secondary lightweight classifiers before responses reach users. |
 | 9 | Multi-agent swarm security | Inter-agent A2A sanitization proxy stripping instructions and PII from state passed between Researcher and Coder agents. |
-| 10 | Observability, auditing & forensics | OpenTelemetry security spans, immutable replay logs, tool-anomaly alerts, and automated credential revocation. |
+| 10 | Observability, auditing & forensics | **Decision Integrity** tamper-proof traces (Karthik Narain, Google Cloud 2027 Security Forecast, Nov 2026): record inputs, reasoning, tools called, redacted parameters, and policy verdict (`O_NOFOLLOW`, `0o600` append-only JSONL / OpenTelemetry security spans), plus tool-anomaly alerts and automated credential revocation. |
 | 11 | Compliance & governance | Compliance-as-code generating risk-tier assessments (EU AI Act, NIST AI RMF, ISO 42001) and model cards on every deploy. |
 | 12 | Public CVEs & security portfolios | Responsible disclosure, reproducible exploit-chain fixtures, and technical teardowns of real open-source AI framework flaws. |

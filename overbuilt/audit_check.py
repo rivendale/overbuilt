@@ -1,14 +1,16 @@
-"""Report-only diff check for routine security and CI workflow hygiene.
+"""Report-only diff check for routine security, CI workflow, and MCP hygiene.
 
 Flags concrete patterns in a pull request diff: unpinned GitHub Actions,
-sensitive file names, pipe-to-shell installs, obvious private-key or
-credential headers, and CI workflow issues (`permissions: write-all`, missing
-`concurrency`, `cancel-in-progress: true` on Pages deploys, and missing
-job-level `timeout-minutes`). Never echoes matched secret values.
+unpinned MCP server declarations (`npx`/`uvx`/`git+`), sensitive file names,
+pipe-to-shell installs, obvious private-key or credential headers, and CI
+workflow issues (`permissions: write-all`, missing `concurrency`,
+`cancel-in-progress: true` on Pages deploys, and missing job-level
+`timeout-minutes`). Never echoes matched secret values.
 """
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 from pathlib import Path
 
@@ -21,7 +23,7 @@ _PIPE_SHELL_RE = re.compile(
 )
 _PRIVATE_KEY_RE = re.compile(r"-{5}BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-{5}")
 _TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36}\b")),
+    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36,255}\b")),
     ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b")),
     ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
@@ -155,8 +157,8 @@ def _key_name(m: re.Match[str], start_group: int = 1) -> str:
     return m.group(start_group) or m.group(start_group + 1) or m.group(start_group + 2)
 
 
-def _read_head_workflow(root: Path, path: str) -> list[str] | None:
-    """Read a tracked workflow from HEAD, refusing symlinks and avoiding working-tree drift."""
+def _read_head_text(root: Path, path: str) -> str | None:
+    """Read a tracked file from HEAD, refusing symlinks and avoiding working-tree drift."""
     try:
         entry = git_bytes(["--literal-pathspecs", "ls-tree", "HEAD", "--", path], root)
     except Fail:
@@ -167,7 +169,192 @@ def _read_head_workflow(root: Path, path: str) -> list[str] | None:
         raw = git_bytes(["show", f"HEAD:{path}"], root)
     except Fail:
         return None
-    return raw.decode("utf-8", errors="replace").splitlines()
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_head_workflow(root: Path, path: str) -> list[str] | None:
+    text = _read_head_text(root, path)
+    return text.splitlines() if text is not None else None
+
+
+_MCP_CONFIG_NAMES = frozenset({".mcp.json", "mcp.json", "mcp_config.json"})
+_EXACT_NPM_VER_RE = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_EXACT_PY_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]+\])?==[0-9][A-Za-z0-9.+_-]*$")
+_GIT_PIN_RE = re.compile(r"@[0-9a-fA-F]{40}(?:[#/?&]|$)")
+_JS_BOOL_FLAGS = frozenset({"-y", "--yes", "-q", "--quiet", "--no-install", "--prefer-offline", "--offline", "-s", "--silent"})
+_JS_VAL_FLAGS = frozenset({"-c", "--call", "--registry", "--cache", "--userconfig", "--prefix", "--node-options"})
+_PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--spec", "--suffix"})
+
+
+def _is_mcp_config(path: str) -> bool:
+    return path.rsplit("/", 1)[-1].lower() in _MCP_CONFIG_NAMES
+
+
+def _find_json_key_line(lines: list[str], key: str) -> int:
+    needle = re.compile(r'"' + re.escape(key) + r'"[ \t]*:')
+    for idx, line in enumerate(lines, 1):
+        if needle.search(line):
+            return idx
+    return 1
+
+
+def _is_local_or_git(spec: str) -> bool:
+    return spec.startswith((".", "/", "~", "file:")) or "git+" in spec.lower()
+
+
+def _is_exact_npm_spec(spec: str) -> bool:
+    if spec.startswith("@"):
+        slash = spec.find("/")
+        if slash == -1:
+            return False
+        at = spec.find("@", slash + 1)
+    else:
+        at = spec.find("@")
+    if at == -1:
+        return False
+    return bool(_EXACT_NPM_VER_RE.fullmatch(spec[at + 1 :]))
+
+
+def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
+    text = _read_head_text(root, path)
+    if text is None:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    lines = text.splitlines()
+    out: list[dict] = []
+    for container_key in ("mcpServers", "servers"):
+        servers = data.get(container_key)
+        if not isinstance(servers, dict):
+            continue
+        for srv_name, cfg in servers.items():
+            if not isinstance(srv_name, str) or not isinstance(cfg, dict):
+                continue
+            command = cfg.get("command")
+            args = cfg.get("args")
+            if not isinstance(command, str):
+                continue
+            arg_list = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+            line_no = _find_json_key_line(lines, srv_name)
+            safe_srv = _redact(srv_name)
+            flagged_git: set[str] = set()
+
+            # 1. Any git+ reference lacking an immutable 40-char commit SHA
+            for tok in [command, *arg_list]:
+                if "git+" in tok.lower() and not _GIT_PIN_RE.search(tok):
+                    flagged_git.add(tok)
+                    out.append({
+                        "kind": "unpinned_mcp_server",
+                        "file": safe_path,
+                        "line": line_no,
+                        "detail": _redact(
+                            f"MCP server '{safe_srv}' uses unpinned git+ dependency '{tok}' (pin to a 40-char commit SHA)"
+                        ),
+                    })
+
+            base = command.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+            # 2. JS launchers: npx, pnpx, bunx, yarn dlx
+            js_start: int | None = None
+            if base in ("npx", "pnpx", "bunx"):
+                js_start = 0
+            elif base == "yarn" and arg_list and arg_list[0] == "dlx":
+                js_start = 1
+            if js_start is not None:
+                specs: list[str] = []
+                saw_pkg = False
+                i = js_start
+                while i < len(arg_list):
+                    tok = arg_list[i]
+                    if tok == "--":
+                        if not saw_pkg and i + 1 < len(arg_list):
+                            specs.append(arg_list[i + 1])
+                        break
+                    if tok in ("-p", "--package") and i + 1 < len(arg_list):
+                        saw_pkg = True
+                        specs.append(arg_list[i + 1])
+                        i += 2
+                        continue
+                    if tok.startswith("--package="):
+                        saw_pkg = True
+                        specs.append(tok.split("=", 1)[1])
+                        i += 1
+                        continue
+                    if tok in _JS_VAL_FLAGS and i + 1 < len(arg_list):
+                        i += 2
+                        continue
+                    if tok in _JS_BOOL_FLAGS or tok.startswith("-"):
+                        i += 1
+                        continue
+                    if not saw_pkg:
+                        specs.append(tok)
+                    break
+                for spec in specs:
+                    if spec in flagged_git or _is_local_or_git(spec):
+                        continue
+                    if not _is_exact_npm_spec(spec):
+                        out.append({
+                            "kind": "unpinned_mcp_server",
+                            "file": safe_path,
+                            "line": line_no,
+                            "detail": _redact(
+                                f"MCP server '{safe_srv}' uses unpinned {base} package '{spec}' (pin an exact version x.y.z)"
+                            ),
+                        })
+
+            # 3. Python launchers: uvx, pipx [run]
+            py_start: int | None = None
+            if base == "uvx":
+                py_start = 0
+            elif base == "pipx":
+                py_start = 1 if arg_list and arg_list[0] == "run" else 0
+            if py_start is not None:
+                specs = []
+                saw_from = False
+                i = py_start
+                while i < len(arg_list):
+                    tok = arg_list[i]
+                    if tok == "--":
+                        if not saw_from and i + 1 < len(arg_list):
+                            specs.append(arg_list[i + 1])
+                        break
+                    if tok in ("--from", "--with") and i + 1 < len(arg_list):
+                        if tok == "--from":
+                            saw_from = True
+                        specs.append(arg_list[i + 1])
+                        i += 2
+                        continue
+                    if tok.startswith(("--from=", "--with=")):
+                        if tok.startswith("--from="):
+                            saw_from = True
+                        specs.append(tok.split("=", 1)[1])
+                        i += 1
+                        continue
+                    if tok in _PY_VAL_FLAGS and i + 1 < len(arg_list):
+                        i += 2
+                        continue
+                    if tok.startswith("-"):
+                        i += 1
+                        continue
+                    if not saw_from:
+                        specs.append(tok)
+                    break
+                for spec in specs:
+                    if spec in flagged_git or _is_local_or_git(spec):
+                        continue
+                    if not _EXACT_PY_SPEC_RE.fullmatch(spec):
+                        out.append({
+                            "kind": "unpinned_mcp_server",
+                            "file": safe_path,
+                            "line": line_no,
+                            "detail": _redact(
+                                f"MCP server '{safe_srv}' uses unpinned {base} package '{spec}' (pin with ==x.y.z or @<40-char SHA>)"
+                            ),
+                        })
+    return out
 
 
 def _has_pr_or_push_trigger(lines: list[str], on_line: int, on_rest: str) -> bool:
@@ -365,6 +552,8 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
             })
         if _is_github_workflow(path):
             findings.extend(_audit_workflow_file(root, path, safe_path))
+        if _is_mcp_config(path):
+            findings.extend(_audit_mcp_config_file(root, path, safe_path))
 
     for path, rows in added.items():
         if _allowed(path, allow):

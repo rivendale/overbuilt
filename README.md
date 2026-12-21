@@ -16,7 +16,7 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt process` | How much review and waiting did pull request(s) carry for what they changed? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget? |
-| `overbuilt audit` | Did this change add unpinned GitHub Actions, sensitive filenames, pipe-to-shell installs, token shapes, or CI workflow defects (missing `timeout-minutes` / `concurrency`, Pages `cancel-in-progress: true`, `permissions: write-all`)? |
+| `overbuilt audit` | Did this change add unpinned GitHub Actions, unpinned MCP server declarations (`git+`/`npx`/`uvx`), sensitive filenames, pipe-to-shell installs, token shapes, or CI workflow defects (missing `timeout-minutes` / `concurrency`, Pages `cancel-in-progress: true`, `permissions: write-all`)? |
 | `overbuilt ship` | Does a public page/build carry metadata, `og:image`, privacy/terms/contact links, safe headers, and zero exposed stacks or secrets? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
