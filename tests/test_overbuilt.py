@@ -1902,6 +1902,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(r_skip["findings"], [], r_skip["findings"])
 
         # Mode check rejects symlinks even if `git show` returned valid JSON
+        from unittest import mock
         real_git_bytes = audit_check.git_bytes
         def fake_symlink_git(args, root_path):
             if args[:3] == ["--literal-pathspecs", "ls-tree", "HEAD"]:
