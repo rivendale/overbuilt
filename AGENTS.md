@@ -1,0 +1,25 @@
+# AGENTS.md: overbuilt
+
+Zero-dependency Python 3.11+ CLI and GitHub composite action (`ai-check-overbuilt`) measuring what coding agents overbuild.
+
+## Modules
+
+- `overbuilt/`: `tests_check.py`, `orphans_check.py`, `break_check.py`, `old_check.py`, `process_check.py`, `words_check.py`, `rules_check.py`, `audit_check.py`, `ship_check.py`, `cli.py`, `common.py`.
+- `action.yml`: composite GitHub Action running `tests`, `rules`, `audit`, and optional `words --local-only`.
+- `tests/test_overbuilt.py`: stdlib `unittest` suite with hostile fixtures.
+
+## Rules
+
+- **Zero runtime dependencies:** Python 3.11+ standard library only.
+- **Report-only by default:** exit `0` unless `--strict` (`1`) or unable to run (`2`). Never auto-decide or auto-edit.
+- **Pin everything and never echo secrets:** escape untrusted text via `safe_text`; redact matched tokens in `audit` / `ship`.
+- **Dogfood:** changes must pass `python3 -m overbuilt rules --strict` and `audit --base origin/main --strict`.
+- **Public repo reviews:** run read-only second-vendor review + `claude-reviewer` for architectural/security diffs before merge via `Author:` / `Tier:` PR gate.
+
+## Verify
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m overbuilt rules --strict
+python3 -m overbuilt audit --base origin/main --strict
+```

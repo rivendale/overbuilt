@@ -33,6 +33,8 @@ DEFAULTS = {
     "agent_rule_files": [
         "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md",
     ],
+    "design_rule_line_budget": 200,
+    "design_rule_files": ["DESIGN.md"],
     "words_never_flag": [],
     "words_min_words": 20,
     "package_dir": "",

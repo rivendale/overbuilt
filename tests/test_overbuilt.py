@@ -376,6 +376,23 @@ class Tests(unittest.TestCase):
         with self.assertRaises(Fail):
             rules_check.run(dict(DEFAULTS, agent_rule_files=["bad\x00name.md"]), d)
 
+    def test_rules_check_validates_design_md_budget_and_front_matter(self):
+        d_ok = repo({"DESIGN.md": "---\nname: Demo\n---\n# Design\n"}, {"README.md": "hi\n"})
+        r_ok = rules_check.run(DEFAULTS, d_ok)
+        self.assertEqual(r_ok["flags"], [])
+        self.assertEqual([(f["file"], f["lines"], f["yaml_front_matter"]) for f in r_ok["design_files"]],
+                         [("DESIGN.md", 4, True)])
+        self.assertIn("DESIGN.md 4L", rules_check.render(r_ok))
+
+        d_bad = repo({"DESIGN.md": "# No front matter\n" + "line\n" * 205}, {"README.md": "hi\n"})
+        r_bad = rules_check.run(DEFAULTS, d_bad)
+        self.assertEqual(len(r_bad["flags"]), 2, r_bad["flags"])
+        self.assertTrue(any("missing YAML front matter" in f for f in r_bad["flags"]))
+        self.assertTrue(any("design budget 200" in f for f in r_bad["flags"]))
+
+        with self.assertRaises(Fail):
+            rules_check.run(dict(DEFAULTS, design_rule_files=["../escape.md"]), d_ok)
+
     def test_tests_check_flags_mock_heavy_additions_and_lists_new_test_names(self):
         mock_test = ("def test_saves_order():\n    a = Mock()\n    b = MagicMock()\n"
                      "    c = patch('db.save')\n    d = patch('mail.send')\n    assert a is not None\n")
