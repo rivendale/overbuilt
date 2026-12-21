@@ -185,8 +185,13 @@ def check_html(
         record("cors", not cors_bad, "clean" if not cors_bad else "Access-Control-Allow-Origin: * with Allow-Credentials: true")
         if base_url and base_url.startswith("https://"):
             hsts = lh.get("strict-transport-security", "")
-            m_age = re.search(r"\bmax-age\s*=\s*(\d+)\b", hsts, re.I)
-            hsts_ok = bool(m_age and int(m_age.group(1)) > 0)
+            directives = [p.strip() for p in hsts.split(";") if p.strip()]
+            max_ages = [
+                m.group(1)
+                for d in directives
+                if (m := re.fullmatch(r"max-age\s*=\s*([0-9]+)", d, re.I))
+            ]
+            hsts_ok = bool(max_ages) and all(re.search(r"[1-9]", v) for v in max_ages)
             record("hsts", hsts_ok, "present" if hsts_ok else "missing or zero max-age Strict-Transport-Security")
         xcto = lh.get("x-content-type-options", "").strip().lower()
         record("nosniff", xcto == "nosniff", "present" if xcto == "nosniff" else "missing X-Content-Type-Options: nosniff")

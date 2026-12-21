@@ -1460,6 +1460,13 @@ class Tests(unittest.TestCase):
                 self.assertIn(needle, edge_flags)
             malformed = ship_check.check_html(edge_html.replace("og.jpg", "https://[bad"), base_url="https://example.org/")
             self.assertIn("og_image: og:image URL is malformed", "\n".join(malformed["flags"]))
+            for bad_hsts in ("s-max-age=60", "max-age=60; max-age=0", f"max-age={'9' * 4500}; max-age=0"):
+                h = ship_check.check_html(clean, base_url="https://example.org/", headers={"Strict-Transport-Security": bad_hsts, "X-Content-Type-Options": "nosniff"})
+                # Replace og check by testing with local base_dir isn't https; inspect hsts entry directly.
+                hsts_entry = next(c for c in h["checks"] if c["check"] == "hsts")
+                self.assertFalse(hsts_entry["ok"], bad_hsts)
+            huge_ok = ship_check.check_html(clean, base_url="https://example.org/", headers={"Strict-Transport-Security": f"max-age={'9' * 4500}", "X-Content-Type-Options": "nosniff"})
+            self.assertTrue(next(c for c in huge_ok["checks"] if c["check"] == "hsts")["ok"])
 
 
 if __name__ == "__main__":
