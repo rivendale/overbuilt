@@ -1275,21 +1275,24 @@ class Tests(unittest.TestCase):
             eby.setdefault(f["file"], []).append(f["kind"])
         self.assertEqual(
             sorted(eby[".github/workflows/quoted-and-flow.yml"]),
-            ["workflow_missing_concurrency", "workflow_missing_timeout", "workflow_pages_cancel_in_progress"],
+            ["secret_material", "workflow_missing_concurrency", "workflow_missing_timeout", "workflow_pages_cancel_in_progress"],
             re_,
         )
         self.assertNotIn(".github/workflows/heredoc-and-dispatch.yml", eby, re_)
         self.assertNotIn(fake_tok, audit_check.render(re_) + json.dumps(re_))
 
         # Symlink workflow at HEAD is ignored (not followed).
-        sym_repo = repo({"README.md": "hi\n"})
+        sym_repo = repo({"README.md": "hi\n"}, {"target.yml": "on: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n"})
         target_wf = sym_repo / "target.yml"
-        target_wf.write_text("on: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n")
         sym_wf = sym_repo / ".github" / "workflows" / "sym.yml"
         sym_wf.parent.mkdir(parents=True, exist_ok=True)
         sym_wf.symlink_to(target_wf)
-        subprocess.run(["git", "-C", str(sym_repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(sym_repo), "commit", "-m", "sym"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["git", "-C", str(sym_repo), "add", ".github/workflows/sym.yml"], check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(sym_repo), "commit", "-m", "sym"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         self.assertEqual(audit_check.run("main", DEFAULTS, sym_repo)["findings"], [])
 
     def test_orphans_check_finds_unselected_and_gated_tests_and_reports_undetermined(self):
