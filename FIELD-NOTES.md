@@ -133,3 +133,22 @@ Operational traps hit while running browser, build, and GPU checks from coding a
 - **Isolate headless swapchain overhead before tuning shaders.** On headless Windows D3D11 SSH sessions, `gl.clear()` alone can dominate frame time (~25 ms per frame) even when the 3D scene adds under 2 ms; run a bare `clear()` vs. no-`clear()` micro-probe before chasing rendering regressions.
 - **Avoid double-running full suites locally and in CI.** Keep local `pre-push` diff-scoped (skipping workspace test suites on workflow/doc-only diffs) and reserve full suites for CI.
 - **Check static `permissions.ask` lists alongside dynamic hook guards** when auditing approval fatigue — static rules silently override dynamic hook auto-allows.
+
+### CI failure root causes (fix the structure, not the rerun button)
+
+Across multi-repo CI audits, most red checks came from six repeatable workflow defects rather than product bugs:
+
+- **Missing `concurrency` groups** pile up superseded PR runs and starve shared software-WebGL runners. Set `cancel-in-progress: true` on PR check workflows.
+- **`cancel-in-progress: true` on Pages deploy workflows** breaks `actions/deploy-pages` with `Multiple artifacts named "github-pages"`. Always set `cancel-in-progress: false` on deploy workflows.
+- **Missing job-level `timeout-minutes`** leaves stuck jobs burning the 360-minute default; conversely, undersized caps kill legitimate 30–36 minute software-WebGL browser suites right before completion.
+- **Duplicate heavy suites on both PR and `push: main`** double runner load for doc, asset, or header-only merges. Gate browser suites with `paths-ignore` or run them once on PRs and only on source changes on `main`.
+- **Brittle pixel-exact canvas baselines** break on intentional contrast or art passes; compare structural invariants or update baselines explicitly alongside visual changes.
+- **Integer-rounding drift and multi-tab software-WebGL contention** in tests: scale iteratively when targeting rounded integer values, give compositor-bound `click()` / `screenshot()` calls realistic SwiftShader timeouts, and avoid two live WebGL contexts fighting over one headless tab group.
+
+### Model tiering by cost and wall-clock time
+
+Blind benchmark evidence ([Bug Hunt Bench](https://bughunt.productcompass.pm/), Dec 2026, 105 real bugs across two production repos) shows frontier max-effort runs do not dominate cost-per-bug:
+
+- **Fast mid-tier coding models** (e.g., Gemini Helium: 43.3–45.0/105 fixed in 13.7–17.0 min at $0.20–$0.24/bug) outperform older frontier models (e.g., Opus 5.5 max: 41.7/105 in 66.9 min at $1.40/bug) at ~4–5× higher speed and ~6× lower cost.
+- **Deep frontier models** (e.g., GPT-6.3 Astra max: 64.7/105 in 54.3 min at $27.16 list; Gemini 4 Neon xhigh: 60.4/105 in 69.1 min at $34.13) earn their cost only when hard reasoning pays back: architecture specs, stubborn multi-file bugs, and cold diff review.
+- **Practical routing:** default everyday builds, Three.js scene iteration, and test-harness work to fast mid-tier models; escalate to max-effort frontier only on plan lock, repeated failure, or final review.

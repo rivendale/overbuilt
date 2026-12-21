@@ -64,7 +64,8 @@ When preparing a repository for coding agents, separate Day-1 high-leverage defa
   - Headless CLI operation with deterministic output (no GUIs, interactive prompts, or manual steps).
   - Deterministic testability: local mocks/fixtures instead of live databases or cloud services, skipping host-specific systemd/hardware checks when `GITHUB_ACTIONS` is set.
   - Agent-aware hygiene: use clean clone paths (e.g. `git clone --reference`) or explicit project directories rather than polluting primary `.git/worktrees/`, keep temp/log output inside the allowed project/scratch root, and follow `FIELD-NOTES.md` §9 for direct local binaries (no `npx`).
-  - Continuous CI cost control: PR workflow `concurrency` groups with `cancel-in-progress: true`, planted-defect tests on critical gates, and diff-scoped local checks (`FIELD-NOTES.md` §9).
+  - Continuous CI cost & failure control: PR workflow `concurrency` groups (`cancel-in-progress: true` for checks, `false` for Pages deploys), job-level `timeout-minutes`, least-privilege `permissions` (checked by `overbuilt audit`), `paths-ignore` on heavy browser suites, planted-defect tests on critical gates, and diff-scoped local checks (`FIELD-NOTES.md` §9).
+  - Model tiering by bugs-per-dollar and wall-clock time: run everyday builds and visual iteration on fast mid-tier models; reserve max-effort frontier models for plan lock, repeated failures, and cold diff review (`FIELD-NOTES.md` §9).
 - **Add only after measured friction:** custom MCP servers (prefer a small `--json` CLI script for single-repo work), heavy workflow scaffolding, and sprawling browser E2E suites (focus E2E on multi-step stateful flows such as auth, checkout, or multiplayer host migration). For subjective visual or UX evaluations, pair two independent model families on a blunt anchored rubric so neither grades its own output. If scaffolding generates more PRs than the product it serves, trim it back.
 
 ## 10. Pre-ship reality check
