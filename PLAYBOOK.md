@@ -59,8 +59,13 @@ Many cross-screen bugs in agent-built apps are not missing math—they come from
 ## 9. Agent-friendly without overbuilding
 When preparing a repository for coding agents, separate Day-1 high-leverage defaults from tooling that only pays off after measured friction:
 
-- **Day-1 defaults (low upkeep):** short context files (`<= 100` lines, checked by `overbuilt rules`), headless CLI commands with deterministic output, text-first configs/data/fixtures, fast diff-scoped local checks paired with full CI suites, and planted-defect tests on critical gates.
-- **Add only after measured friction:** custom MCP servers (prefer a small `--json` CLI script for single-repo work), heavy workflow scaffolding, and sprawling browser E2E suites (focus E2E on multi-step stateful flows such as auth, checkout, or multiplayer host migration). If scaffolding generates more PRs than the product it serves, trim it back.
+- **Day-1 defaults (low upkeep):**
+  - Short context files (per §7 budget, checked by `overbuilt rules`) listing hard boundaries, explicit tool limits, and zero-prompt commands.
+  - Headless CLI operation with deterministic output (no GUIs, interactive prompts, or manual steps).
+  - Deterministic testability: local mocks/fixtures instead of live databases or cloud services, skipping host-specific systemd/hardware checks when `GITHUB_ACTIONS` is set.
+  - Agent-aware hygiene: use clean clone paths (e.g. `git clone --reference`) or explicit project directories rather than polluting primary `.git/worktrees/`, keep temp/log output inside the allowed project/scratch root, and follow `FIELD-NOTES.md` §9 for direct local binaries (no `npx`).
+  - Continuous CI cost control: PR workflow `concurrency` groups with `cancel-in-progress: true`, planted-defect tests on critical gates, and diff-scoped local checks (`FIELD-NOTES.md` §9).
+- **Add only after measured friction:** custom MCP servers (prefer a small `--json` CLI script for single-repo work), heavy workflow scaffolding, and sprawling browser E2E suites (focus E2E on multi-step stateful flows such as auth, checkout, or multiplayer host migration). For subjective visual or UX evaluations, pair two independent model families on a blunt anchored rubric so neither grades its own output. If scaffolding generates more PRs than the product it serves, trim it back.
 
 ## 10. Pre-ship reality check
 Run this ten-item check before announcing a public app or game (pairs with Section 4, Real-use read):

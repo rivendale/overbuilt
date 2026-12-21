@@ -74,6 +74,9 @@ Patterns caught only by opening the live screen:
 - **A cleanup that removed nothing.** A reap command that only deletes its own tool's worktrees can print `removed 0` and exit 0 while disk stays full. Read a dry run's output for the exact targets you expect to disappear before queuing the real cleanup.
 - **Diagnostics have a budget too.** A read-only listing made ~1,700 API calls per run against a shared 5,000/hour allowance; running it three times in an hour starved other work. Print a diagnostic's call cost next to its result.
 - **Queued instructions go stale.** State the timestamp next to any queued metric (such as free disk space), and have the reader re-check live numbers before acting.
+- **Environment-capability checks that always pass.** Testing `typeof window.AudioContext === 'function'` in headless Chromium reports `true` even on completely silent pages. Verify actual source wiring or runtime playback/gain telemetry rather than browser API existence.
+- **Raw HTML vs. post-hydration DOM drift.** Social metadata (`og:image`, descriptions) present in static HTML for crawlers can be silently wiped after client-side router hydration overwrites `<head>`. Check both the raw HTTP response and the hydrated DOM.
+- **Unreferenced assets & stubbed media from forks.** When projects share a starter fork, unused 3D models, images, and muted/stubbed audio tracks quietly inflate shipped output when copied from `public/` or static directories and fool file-count checks. Pair size budgets with an explicit source-reference check against `src/`.
 
 ## 8. Baseline measuring script (standard library + `gh`)
 
