@@ -629,7 +629,7 @@ def analyze_churn(
             commits.append((dt, str(c.get("oid") or "").strip(), msg))
         commits.sort(key=lambda x: x[0])
         if len(notes) >= 2 and commits:
-            for idx, (cdt, oid, msg) in enumerate(commits):
+            for cdt, oid, msg in commits:
                 if (ref - cdt).total_seconds() > cutoff_sec:
                     continue
                 if not _MERGE_MAIN_RE.search(msg):
@@ -644,9 +644,14 @@ def analyze_churn(
                 ]
                 if between_feature:
                     continue
-                net = _is_zero_net_diff("", oid, cwd)
-                if net is False:
+                window_nets = [
+                    _is_zero_net_diff("", foid, cwd)
+                    for fdt, foid, fmsg in commits
+                    if prior_notes[-1] < fdt < later_notes[0] and _MERGE_MAIN_RE.search(fmsg)
+                ]
+                if False in window_nets:
                     continue
+                net = True if window_nets and all(n is True for n in window_nets) else None
                 rebase_bounces.append({
                     "number": pr.get("number"),
                     "basis": "zero-net-diff" if net is True else "commit-history",

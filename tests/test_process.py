@@ -227,6 +227,17 @@ class TestsProcess(unittest.TestCase):
         self.assertTrue(process_check._is_zero_net_diff(b_sha, m_sha, g))
         self.assertTrue(process_check._is_zero_net_diff("", m_sha, g))
         self.assertIsNone(process_check._is_zero_net_diff("not-a-sha", m_sha, g))
+        # Double main-merge inside one review window: either order containing a dirty merge disqualifies the bounce.
+        for first_oid, second_oid in ((dirty_merge_sha, clean_merge_sha), (clean_merge_sha, dirty_merge_sha)):
+            double_pr = {
+                **bounce_pr,
+                "commits": [
+                    {"oid": feat_sha, "committedDate": "2026-12-21T10:00:00Z", "messageHeadline": "feat"},
+                    {"oid": first_oid, "committedDate": "2026-12-21T10:45:00Z", "messageHeadline": "Merge branch 'main'"},
+                    {"oid": second_oid, "committedDate": "2026-12-21T11:05:00Z", "messageHeadline": "Merge branch 'main'"},
+                ],
+            }
+            self.assertEqual(process_check.analyze_churn([double_pr], now=now, cwd=g)["rebase_bounces"], [])
 
         # Historical 2025 bounce on recently merged PR is excluded; 125/501 (<25%) does not trigger; open carrier excluded.
         old_bounce = {
