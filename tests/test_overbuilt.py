@@ -2072,11 +2072,13 @@ class Tests(unittest.TestCase):
                 "Dockerfile": (
                     f"FROM python:3.11\nFROM ${{REG}}/node:20\nFROM alpine:3.20@sha256:{dig} \\\n  AS build\n"
                     f"FROM scratch\nFROM $BASE\nFROM build\nCOPY <<EOF /msg\nFROM here\nEOF\n"
+                    f'LABEL example="<<EOF"\nFROM \\\n# note\nalpine:3.20\n'
+                    f'RUN psql -c "SELECT * \\\n# note\nFROM users"\nFROM alpine:3\\\n@sha256:{dig}\n'
                 ),
                 ".github/workflows/pr.yml": (
                     "on:\n  pull_request:\npermissions:\n  contents: read\nconcurrency:\n  group: pr\n"
                     f"jobs:\n  t:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@{sha}\n"
-                    "      - run: |\n          echo '- uses: docker/build-push-action@v5'\n"
+                    f"      - run: |\n          uses: docker/build-push-action@{sha}\n"
                 ),
                 ".github/workflows/pr-expr.yml": (
                     "on:\n  pull_request:\npermissions:\n  contents: read\n"
@@ -2085,7 +2087,9 @@ class Tests(unittest.TestCase):
                 ),
                 ".github/workflows/dep-bad.yml": (
                     'on: {push: {branches: [main], tags: ["v*"]}}\npermissions:\n  contents: read\nconcurrency:\n  group: d\n'
-                    f"jobs:\n  d:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: docker/build-push-action@{sha}\n"
+                    "jobs:\n  d:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n"
+                    "      - if: >-\n          github.ref == 'refs/heads/main'\n"
+                    f"        uses: docker/build-push-action@{sha}\n"
                 ),
                 ".github/workflows/dep-ok.yml": (
                     'on: {push: {"paths": ["src/**"]}}\npermissions:\n  contents: read\nconcurrency:\n  group: d2\n'
@@ -2099,7 +2103,7 @@ class Tests(unittest.TestCase):
         by_kind: dict[str, list[dict]] = {}
         for f in ra["findings"]:
             by_kind.setdefault(f["kind"], []).append(f)
-        self.assertEqual([f["line"] for f in by_kind["unpinned_dockerfile_base"]], [2])
+        self.assertEqual([f["line"] for f in by_kind["unpinned_dockerfile_base"]], [2, 12])
         self.assertEqual([f["file"] for f in by_kind["workflow_pr_no_cancel_in_progress"]], [".github/workflows/pr.yml"])
         self.assertEqual([f["file"] for f in by_kind["workflow_unfiltered_deploy"]], [".github/workflows/dep-bad.yml"])
         self.assertEqual([(f["file"], f["line"]) for f in by_kind["shadowed_guard_hook"]], [(".claude/settings.json", 3)])

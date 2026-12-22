@@ -125,7 +125,9 @@ _DOCKER_FROM_RE = re.compile(
     re.I,
 )
 _WHOLE_VAR_RE = re.compile(r"\$(?:\w+|\{[^}]+\})")
-_HEREDOC_RE = re.compile(r"<<-?['\"]?([A-Za-z_][A-Za-z0-9_-]*)['\"]?")
+_HEREDOC_INST_RE = re.compile(r"^[ \t]*(?:ONBUILD[ \t]+)?(?:RUN|COPY|ADD)[ \t]+", re.I)
+_HEREDOC_RE = re.compile(r"(?<!<)<<-?['\"]?([A-Za-z_][A-Za-z0-9_-]*)['\"]?(?![<A-Za-z0-9_-])")
+_SCALAR_KEY_RE = re.compile(r"""^([ \t]*(?:-[ \t]+)?)(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))[ \t]*:(.*)$""")
 _FLOW_KEY_RE = re.compile(r"""(?:^|[{,])[ \t]*['"]?([A-Za-z0-9_-]+)['"]?[ \t]*:""")
 _BLOCK_SCALAR_VAL_RE = re.compile(r"""^[|>][+-]?\d*[+-]?$""")
 _CANCEL_EXPR_LINE_RE = re.compile(r"""^[ \t]+['\"]?cancel-in-progress['\"]?[ \t]*:[ \t]*['\"]?(?:true|\$\{\{.*?\}\})['\"]?[ \t]*$""", re.I)
@@ -550,15 +552,25 @@ def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: se
             continue
         span = {lineno}
         logical = raw
-        while logical.rstrip().endswith("\\") and i + 1 < len(lines):
-            logical = logical.rstrip()[:-1] + " "
-            i += 1
+        while logical.rstrip().endswith("\\"):
+            prefix = logical.rstrip()[:-1]
+            j = i + 1
+            while j < len(lines) and (not lines[j].strip() or lines[j].strip().startswith("#")):
+                j += 1
+            if j >= len(lines):
+                logical = prefix
+                i = j - 1
+                break
+            i = j
             span.add(i + 1)
-            nxt = lines[i]
-            if not nxt.strip().startswith("#"):
-                logical += nxt.strip()
-        for hm in _HEREDOC_RE.finditer(logical):
-            heredoc_delims.append(hm.group(1))
+            nxt = lines[i].strip()
+            sep = "" if (not prefix or nxt.startswith("@")) else " "
+            logical = prefix + sep + nxt
+        if _HEREDOC_INST_RE.match(logical):
+            later = {ln.strip() for ln in lines[i + 1:]}
+            for hm in _HEREDOC_RE.finditer(logical):
+                if hm.group(1) in later:
+                    heredoc_delims.append(hm.group(1))
         m = _DOCKER_FROM_RE.match(logical)
         if m:
             image, alias = m.group(1), m.group(2)
@@ -786,9 +798,9 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
         clean = _strip_yaml_comment(raw)
         if not clean.strip():
             continue
-        km = _PROP_KEY_RE.match(clean) or _TOP_KEY_RE.match(clean)
-        if km and _BLOCK_SCALAR_VAL_RE.fullmatch(km.group(4).strip()):
-            scalar_indent = ind
+        sm = _SCALAR_KEY_RE.match(clean)
+        if sm and _BLOCK_SCALAR_VAL_RE.fullmatch(sm.group(5).strip()):
+            scalar_indent = len(sm.group(1))
             continue
         um = _WF_USES_RE.match(clean)
         if not um:
