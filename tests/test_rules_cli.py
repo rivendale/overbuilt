@@ -367,6 +367,7 @@ class TestsInit(unittest.TestCase):
             self.assertEqual(cfg["test_ratio_budget"], 1.0)
             wf = (d / ".github/workflows/overbuilt.yml").read_text()
             self.assertIn("strict: \"false\"", wf)
+            self.assertNotIn("base: ${{ github.base_ref }}", wf)
             self.assertIn("timeout-minutes: 10", wf)
             self.assertIn("cancel-in-progress: true", wf)
 
@@ -387,10 +388,20 @@ class TestsInit(unittest.TestCase):
             self.assertEqual(outside.read_text(), "orig\n")
             self.assertFalse((d_sym / ".github/workflows/overbuilt.yml").exists())
 
-            # --force overwrites regular files cleanly
-            r2 = init_cmd.run(d, force=True)
-            self.assertEqual([f["action"] for f in r2["files"]], ["overwrote", "overwrote"])
-            self.assertIn("test_ratio_budget = 1.0", (d / ".overbuilt.toml").read_text())
+            # refuses symlinked parent directory
+            d_pdir = repo({"README.md": "hi\n"}, {"a.py": "x = 1\n"})
+            ext_dir = Path(tempfile.mkdtemp(prefix="overbuilt-ext-"))
+            MADE.append(ext_dir)
+            (d_pdir / ".github").symlink_to(ext_dir)
+            with self.assertRaises(Fail):
+                init_cmd.run(d_pdir, force=True)
+            self.assertFalse((d_pdir / ".overbuilt.toml").exists())
+
+            # --force can repair a malformed .overbuilt.toml via CLI
+            (d / ".overbuilt.toml").write_text("not = [valid toml\n")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["init", "--force"]), 0)
+            self.assertEqual(load_config(d)["test_ratio_budget"], 1.0)
         finally:
             os.chdir(old_cwd)
 

@@ -38,7 +38,6 @@ jobs:
           persist-credentials: false
       - uses: rivendale/overbuilt@3b22254f23b48b6fd9bb4f14b0d25926f398d96b # v0.4.0
         with:
-          base: ${{ github.base_ref }}
           strict: "false"
 """
 
@@ -87,14 +86,24 @@ def run(cwd: str | Path = ".", *, force: bool = False, dry_run: bool = False) ->
             action = "would-overwrite" if existed else "would-write"
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(path, flags, 0o644)
-            try:
+            if not force:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(path, flags, 0o644)
                 with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(content)
-            except Exception:
-                raise
-            action = "overwrote" if existed else "wrote"
+                action = "wrote"
+            else:
+                tmp = path.parent / f".{path.name}.overbuilt-tmp-{os.getpid()}"
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(tmp, flags, 0o644)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(content)
+                    os.replace(tmp, path)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                action = "overwrote" if existed else "wrote"
         written.append({"path": rel, "action": action})
     return {"root": str(root), "dry_run": dry_run, "files": written, "flags": []}
 

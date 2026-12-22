@@ -6,7 +6,7 @@ import json
 import sys
 
 from . import __version__, audit_check, break_check, init_cmd, old_check, orphans_check, process_check, rules_check, ship_check, tests_check, words_check
-from .common import Fail, load_config, repo_root, safe_text
+from .common import DEFAULTS, Fail, load_config, repo_root, safe_text
 
 
 class _SafeArgumentParser(argparse.ArgumentParser):
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         need_repo = a.cmd in ("tests", "break", "old", "rules", "audit", "check", "init") or (a.cmd == "process" and a.leftovers)
-        cfg = load_config(repo_root() if need_repo else ".")
+        cfg = DEFAULTS if a.cmd == "init" else load_config(repo_root() if need_repo else ".")
         flagged = False
         if a.cmd == "check":
             results: dict = {}
