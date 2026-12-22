@@ -113,6 +113,10 @@ class Tests(unittest.TestCase):
         for bad_n in (0, -1):
             with self.assertRaises(Fail, msg=bad_n):
                 break_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, d, samples=bad_n)
+        self.assertIn("could not be removed", break_check.render({
+            "candidates": 0, "results": [], "noticed": 0, "unnoticed": 0,
+            "timeout": 0, "unclear": 0, "left_behind": "/tmp/stale-tree",
+        }))
 
     def test_old_check_tells_tests_that_need_the_change_from_tests_that_pass_without_it(self):
         was = SHOP.replace("100", "50")
@@ -452,8 +456,18 @@ class Tests(unittest.TestCase):
                 words_check.read(bad, local_only=True, root=d)
         from unittest import mock
         for ssrf_url in ("http://127.0.0.1/", "http://169.254.169.254/latest/", "HTTPS://[::1]/"):
-            with self.assertRaises(Fail, msg=ssrf_url):
+            with self.assertRaisesRegex(Fail, "non-public", msg=ssrf_url):
                 words_check.read(ssrf_url)
+        with self.assertRaisesRegex(Fail, "percent-encoding|credentials"):
+            words_check.read("http://8.8.8.8%2eevil.example/")
+        with self.assertRaises(Fail) as cm_cred:
+            words_check.read("https://u:pw@example.org/")
+        self.assertNotIn("pw", str(cm_cred.exception))
+        fake_sock = mock.MagicMock()
+        fake_sock.getpeername.return_value = ("127.0.0.1", 80)
+        with self.assertRaisesRegex(ValueError, "non-public"):
+            common._wrap_create_connection(lambda addr, *a, **kw: fake_sock)(("example.org", 80))
+        fake_sock.close.assert_called_once()
         with mock.patch.object(words_check, "_open_url") as m_open:
             resp = mock.MagicMock()
             resp.read.return_value = b"x" * (words_check._MAX_BODY_BYTES + 1)
@@ -462,10 +476,10 @@ class Tests(unittest.TestCase):
                 words_check.read("https://u:pw@example.org/")
             self.assertNotIn("pw", str(cm.exception))
             self.assertIn("<redacted>", str(cm.exception))
-        with mock.patch.object(words_check, "_open_url", side_effect=OSError("fail https://u:pw@example.org/")):
+        with mock.patch.object(words_check, "_open_url", side_effect=OSError("fail https://u:p/w@example.org/")):
             with self.assertRaises(Fail) as cm:
-                words_check.read("https://u:pw@example.org/")
-            self.assertNotIn("pw", str(cm.exception))
+                words_check.read("https://u:p/w@example.org/")
+            self.assertNotIn("p/w", str(cm.exception))
 
     def test_action_yml_is_valid_yaml_and_runs_cleanly_with_stop_commands(self):
         import os

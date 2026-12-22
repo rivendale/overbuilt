@@ -387,6 +387,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     mounted: list[tuple[Copy, Path]] = []
     results = []
     fail_exc: Fail | None = None
+    rm_rc = 0
     try:
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
         copy = Copy(tree)
@@ -433,35 +434,41 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         fail_exc = e
     finally:
         _unmount_links(mounted)
-        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
-                       env=clean_env())
+        rm_rc = subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
+                               env=clean_env()).returncode
         shutil.rmtree(tmp, ignore_errors=True)
+    left_note = ""
     try:
-        left = str(tree) in git(["worktree", "list", "--porcelain"], cwd)
+        listed = git(["worktree", "list", "--porcelain"], cwd)
+        if str(tree) in listed:
+            left_note = str(tree)
+        elif rm_rc != 0:
+            left_note = f"{tree} (worktree remove exited {rm_rc})"
     except Fail:
-        left = False
+        left_note = f"{tree} (worktree list failed; verify removal)"
     if fail_exc is not None:
-        if left:
-            raise Fail(f"{fail_exc}; temporary worktree left behind: git worktree remove --force {safe_text(str(tree))}") from None
+        if left_note:
+            raise Fail(f"{fail_exc}; temporary worktree cleanup needs attention: git worktree remove --force {safe_text(left_note)}") from None
         raise fail_exc
     count = lambda o: sum(r["outcome"] == o for r in results)
     return {"candidates": len(candidates), "results": results, "noticed": count("noticed"),
             "unnoticed": count("unnoticed"), "timeout": count("timeout"), "unclear": count("unclear"),
-            "left_behind": str(tree) if left else ""}
+            "left_behind": left_note}
 
 
 def render(r: dict) -> str:
     n = len(r["results"])
     if not n:
-        return f"break: no changed code line could be flipped ({r['candidates']} candidates)"
-    out = [f"break: broke {n} of {r['candidates']} changeable lines on purpose, one at a time; the tests "
-           f"failed for {r['noticed']}, stayed green for {r['unnoticed']}, timed out for {r['timeout']}, "
-           f"ended unclear for {r['unclear']}"]
-    for x in r["results"]:
-        mark = " " if x["outcome"] == "noticed" else "?" if x["outcome"] == "unclear" else "!"
-        out.append(f"  {mark} {x['outcome']:9} {safe_text(x['file'])}:{x['line']}  {safe_text(x['was'])}  ->  {safe_text(x['now'])}")
-        if x["tests_said"]:
-            out.append(f"              tests said: {safe_text(x['tests_said'])}")
+        out = [f"break: no changed code line could be flipped ({r['candidates']} candidates)"]
+    else:
+        out = [f"break: broke {n} of {r['candidates']} changeable lines on purpose, one at a time; the tests "
+               f"failed for {r['noticed']}, stayed green for {r['unnoticed']}, timed out for {r['timeout']}, "
+               f"ended unclear for {r['unclear']}"]
+        for x in r["results"]:
+            mark = " " if x["outcome"] == "noticed" else "?" if x["outcome"] == "unclear" else "!"
+            out.append(f"  {mark} {x['outcome']:9} {safe_text(x['file'])}:{x['line']}  {safe_text(x['was'])}  ->  {safe_text(x['now'])}")
+            if x["tests_said"]:
+                out.append(f"              tests said: {safe_text(x['tests_said'])}")
     if r["left_behind"]:
         out.append(f"  a temporary worktree could not be removed: git worktree remove --force {safe_text(r['left_behind'])}")
     return "\n".join(out)

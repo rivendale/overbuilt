@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import http.client
 import ipaddress
 import math
 import os
@@ -73,7 +74,7 @@ def safe_text(text: str) -> str:
 
 MAX_BODY_BYTES = 2_000_000
 MAX_REDIRECTS = 5
-_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#\s]+)@")
+_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)\S*@")
 
 
 def redact_url_userinfo(text: str) -> str:
@@ -106,11 +107,13 @@ def is_public_ip(raw_ip: str) -> bool:
 def validate_url(url: str, *, allow_origin: tuple[str, str, int] | None = None) -> str:
     try:
         parsed = urllib.parse.urlparse(url)
-    except ValueError as e:
-        raise ValueError(f"malformed URL: {e}") from None
+    except ValueError:
+        raise ValueError("malformed URL") from None
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"unsupported or incomplete URL scheme ({scheme or 'none'})")
+    if "%" in parsed.netloc or "@" in parsed.netloc:
+        raise ValueError("refused URL with percent-encoding or credentials in its host part")
     origin = origin_tuple(url)
     if origin is None:
         raise ValueError("malformed URL origin")
@@ -118,7 +121,7 @@ def validate_url(url: str, *, allow_origin: tuple[str, str, int] | None = None) 
         return url
     host = parsed.hostname
     try:
-        ipaddress.ip_address(host.split("%", 1)[0])
+        ipaddress.ip_address(host)
         is_literal = True
     except ValueError:
         is_literal = False
@@ -139,6 +142,61 @@ def validate_url(url: str, *, allow_origin: tuple[str, str, int] | None = None) 
     return url
 
 
+def _wrap_create_connection(base_create):
+    def _checked(address, *args, **kwargs):
+        sock = base_create(address, *args, **kwargs)
+        try:
+            peer_ip = sock.getpeername()[0]
+            if not is_public_ip(peer_ip):
+                raise ValueError("refused connection to non-public IP")
+        except Exception:
+            sock.close()
+            raise
+        return sock
+
+    return _checked
+
+
+def _uses_proxy(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    if not urllib.request.getproxies().get(scheme):
+        return False
+    return not urllib.request.proxy_bypass(parsed.hostname or "")
+
+
+def _make_safe_handlers(allow_origin: tuple[str, str, int] | None):
+    def _should_check(req: urllib.request.Request) -> bool:
+        if allow_origin is not None and origin_tuple(req.full_url) == allow_origin:
+            return False
+        return not _uses_proxy(req.full_url)
+
+    class _SafeHTTPConn(http.client.HTTPConnection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = _wrap_create_connection(self._create_connection)
+
+    class _SafeHTTPSConn(http.client.HTTPSConnection):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = _wrap_create_connection(self._create_connection)
+
+    class _SafeHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):  # type: ignore[override]
+            return self.do_open(_SafeHTTPConn if _should_check(req) else http.client.HTTPConnection, req)
+
+    class _SafeHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):  # type: ignore[override]
+            return self.do_open(
+                _SafeHTTPSConn if _should_check(req) else http.client.HTTPSConnection,
+                req,
+                context=self._context,
+                check_hostname=self._check_hostname,
+            )
+
+    return _SafeHTTPHandler(), _SafeHTTPSHandler()
+
+
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(self, *, allow_origin: tuple[str, str, int] | None = None, max_redirects: int = MAX_REDIRECTS) -> None:
         super().__init__()
@@ -156,7 +214,8 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def open_url(req: urllib.request.Request, *, timeout: int, allow_origin: tuple[str, str, int] | None = None):
     validate_url(req.full_url, allow_origin=allow_origin)
-    opener = urllib.request.build_opener(SafeRedirectHandler(allow_origin=allow_origin))
+    http_h, https_h = _make_safe_handlers(allow_origin)
+    opener = urllib.request.build_opener(http_h, https_h, SafeRedirectHandler(allow_origin=allow_origin))
     return opener.open(req, timeout=timeout)
 
 
