@@ -409,7 +409,8 @@ class TestsProcess(unittest.TestCase):
         self.assertEqual(([p["number"] for p in dprs], dtrunc, len(dwarns)), ([7], False, 1))
         self.assertIn("missing or repeated pagination cursor", dwarns[0])
         with mock.patch.object(process_check.subprocess, "run", return_value=mock.MagicMock(
-            returncode=0, stdout=json.dumps({"data": {"repository": None}, "errors": ["bad query"]})
+            returncode=0, stdout=json.dumps({"data": {"repository": {"pullRequests": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [gnode(1, True)]}}}, "errors": ["bad query"]})
         )):
             with self.assertRaises(Fail):
                 process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=0, sleep=lambda _: None)
@@ -419,20 +420,33 @@ class TestsProcess(unittest.TestCase):
             with self.assertRaises(Fail):
                 process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=0, sleep=lambda _: None)
 
-        # Nested connection truncation suppresses rapid abort and emits warnings; detail timeout is skipped partially
-        trunc_node = {**gnode(8, True), "state": "CLOSED", "mergedAt": None,
-                      "closedAt": "2026-12-21T10:00:10Z",
-                      "labels": {"pageInfo": {"hasNextPage": True}, "nodes": []},
-                      "files": {"pageInfo": {"hasNextPage": True}, "nodes": []},
-                      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": True}, "nodes": []}}}}]}}
+        # Nested connection truncation warns only where relevant (suppressed on irrelevant merged PRs)
+        trunc_carrier = {**gnode(8, True), "state": "CLOSED", "mergedAt": None,
+                         "closedAt": "2026-12-21T10:00:10Z",
+                         "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": True}, "nodes": []}}}}]}}
+        trunc_open_draft = {**gnode(12, False), "state": "OPEN", "isDraft": True, "mergedAt": None, "closedAt": None,
+                            "labels": {"pageInfo": {"hasNextPage": True}, "nodes": []},
+                            "files": {"pageInfo": {"hasNextPage": True}, "nodes": []}}
+        trunc_irrel = {**gnode(9, False),
+                       "labels": {"pageInfo": {"hasNextPage": True}, "nodes": []},
+                       "files": {"pageInfo": {"hasNextPage": True}, "nodes": []},
+                       "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": True}, "nodes": []}}}}]}}
         with mock.patch.object(process_check.subprocess, "run", side_effect=[
-            mock.MagicMock(returncode=0, stdout=gql_page([trunc_node, gnode(9, False)], False, None)),
+            mock.MagicMock(returncode=0, stdout=gql_page([trunc_carrier, trunc_open_draft, trunc_irrel], False, None)),
+            mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
             mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
         ]):
-            tprs, _, twarns = process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=0, sleep=lambda _: None)
-        self.assertEqual(process_check.analyze_churn(tprs, now=now)["rapid_aborts"], [])
-        self.assertTrue(any("labels truncated" in w for w in twarns) and any("files truncated" in w for w in twarns)
-                        and any("check contexts truncated" in w for w in twarns) and any("skipped detail for PR #9" in w for w in twarns))
+            tprs, _, twarns = process_check.fetch_churn("org/repo", limit=4, page_size=3, retries=0, sleep=lambda _: None, now=now)
+        irrel_res = process_check.analyze_churn([tprs[2]], now=now, draft_labels=["ready"])
+        self.assertFalse(irrel_res["partial"])
+        self.assertEqual(irrel_res["warnings"], [])
+        tc_res = process_check.analyze_churn(tprs[:2], now=now, draft_labels=["ready"], warnings=twarns)
+        self.assertEqual(tc_res["rapid_aborts"], [])
+        self.assertTrue(any("PR #8: check contexts truncated" in w for w in tc_res["warnings"])
+                        and any("PR #12: labels truncated" in w for w in tc_res["warnings"])
+                        and any("skipped detail for PR #9" in w for w in tc_res["warnings"]))
+        tf_res = process_check.analyze_churn([tprs[1]], now=now, include_drafts=True)
+        self.assertTrue(any("PR #12: files truncated" in w for w in tf_res["warnings"]))
 
         # Page 1 failure raises Fail; page 2 transient failure preserves page 1 with warning; verify backoff [0.5, 1.0]
         backoff = []
@@ -482,12 +496,16 @@ class TestsProcess(unittest.TestCase):
                 mock.patch.object(process_check, "run_churn", side_effect=process_check._TransientGhError("timeout")):
             with self.assertRaises(Fail):
                 process_check.run_churn_org("org", DEFAULTS)
+        with mock.patch.object(process_check, "_run_gh_json", return_value={}):
+            with self.assertRaises(Fail):
+                process_check.run_churn_org("org", DEFAULTS)
 
         # CLI --include-drafts overrides config conflict_magnet_draft_label; non-UTF-8 config rejected
-        with mock.patch.object(process_check, "fetch_churn", return_value=([], False, [])) as m_fc:
-            process_check.run_churn("org/repo", {**DEFAULTS, "conflict_magnet_draft_label": "ready"},
-                                    include_drafts=True, carrier_patterns=[])
-            self.assertEqual(m_fc.call_args.kwargs["carrier_patterns"], [])
+        unlabeled_draft = {"number": 50, "state": "OPEN", "isDraft": True, "headRefName": "f/d", "labels": []}
+        with mock.patch.object(process_check, "fetch_churn", return_value=([unlabeled_draft], False, [])) as m_fc:
+            ov = process_check.run_churn("org/repo", {**DEFAULTS, "conflict_magnet_draft_label": "ready"},
+                                         include_drafts=True, carrier_patterns=[])
+            self.assertEqual((m_fc.call_args.kwargs["carrier_patterns"], ov["open_draft_prs"]), ([], 1))
         with tempfile.TemporaryDirectory() as td:
             cfg_p = Path(td) / "org.toml"
             cfg_p.write_text('process_carrier_branches = ["custom/*"]\nconflict_magnet_include_drafts = true\nconflict_magnet_draft_label = "ready"\n', encoding="utf-8")

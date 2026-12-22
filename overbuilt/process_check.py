@@ -514,7 +514,8 @@ _CHURN_GRAPHQL = """query($owner: String!, $name: String!, $first: Int!, $after:
 }"""
 _TRANSIENT_GH_RE = re.compile(
     r"\b(?:502|503|504)\b|bad gateway|gateway timeout|unexpected end of json"
-    r"|something went wrong while executing|connection reset|timed out|eof\b",
+    r"|something went wrong while executing|connection reset|timed out|i/o timeout"
+    r"|tls handshake timeout|context deadline exceeded|eof\b",
     re.I,
 )
 _RATE_LIMIT_RE = re.compile(r"rate limit|secondary rate|abuse detection", re.I)
@@ -768,10 +769,15 @@ def analyze_churn(
             if not is_draft:
                 open_non_draft_prs += 1
                 counted_open = True
-            elif want_drafts and (not norm_draft_labels or bool(_pr_label_names(pr) & norm_draft_labels)):
-                open_draft_prs += 1
-                counted_open = True
+            elif want_drafts:
+                if not norm_draft_labels or bool(_pr_label_names(pr) & norm_draft_labels):
+                    open_draft_prs += 1
+                    counted_open = True
+                elif pr.get("labels_truncated"):
+                    warn_list.append(f"PR #{pr.get('number')}: labels truncated (>50); draft label matching may be incomplete")
             if counted_open:
+                if pr.get("files_truncated"):
+                    warn_list.append(f"PR #{pr.get('number')}: files truncated (>100); conflict-magnet count may be incomplete")
                 seen_paths = {
                     f["path"] for f in pr.get("files") or ()
                     if isinstance(f, dict) and isinstance(f.get("path"), str) and f["path"]
@@ -790,12 +796,15 @@ def analyze_churn(
                 carrier_aborted += 1
                 if created is not None and closed is not None:
                     dur = (closed - created).total_seconds()
-                    if 0 <= dur < rapid_abort_sec and not pr.get("checks_truncated") and not _has_failed_check(pr):
-                        rapid_aborts.append({
-                            "number": pr.get("number"),
-                            "head_ref": head_ref,
-                            "duration_seconds": round(dur, 1),
-                        })
+                    if 0 <= dur < rapid_abort_sec and not _has_failed_check(pr):
+                        if pr.get("checks_truncated"):
+                            warn_list.append(f"PR #{pr.get('number')}: check contexts truncated (>100); rapid-abort check suppressed")
+                        else:
+                            rapid_aborts.append({
+                                "number": pr.get("number"),
+                                "head_ref": head_ref,
+                                "duration_seconds": round(dur, 1),
+                            })
 
         # Rebase/sync bounce: review/comment -> merge-from-main commit (in window) -> review/comment with no feature commit between.
         note_stamps = [c.get("createdAt") for c in pr.get("comments") or () if isinstance(c, dict) and (c.get("body") or "").strip()]
@@ -893,6 +902,7 @@ def fetch_churn(
     page_size: int = CHURN_PAGE_SIZE,
     retries: int = 2,
     sleep=time.sleep,
+    now: datetime | None = None,
 ) -> tuple[list[dict], bool, list[str]]:
     patterns = DEFAULTS["process_carrier_branches"] if carrier_patterns is None else carrier_patterns
     owner, name = _resolve_owner_repo(repo, retries=retries, sleep=sleep)
@@ -954,18 +964,12 @@ def fetch_churn(
 
     truncated = len(raw_prs) > limit
     prs = raw_prs[:limit]
-    ref = datetime.now(timezone.utc)
+    ref = now or datetime.now(timezone.utc)
     cutoff_sec = window_days * 86400
     for pr in prs:
         if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
             continue
         pnum = pr["number"]
-        if pr.get("labels_truncated"):
-            warnings.append(f"PR #{pnum}: labels truncated (>50); draft label matching may be incomplete")
-        if pr.get("files_truncated"):
-            warnings.append(f"PR #{pnum}: files truncated (>100); conflict-magnet count may be incomplete")
-        if pr.get("checks_truncated"):
-            warnings.append(f"PR #{pnum}: check contexts truncated (>100); rapid-abort check suppressed")
         head_ref = pr.get("headRefName") if isinstance(pr.get("headRefName"), str) else ""
         if _is_carrier_branch(head_ref, patterns):
             continue
@@ -1074,7 +1078,9 @@ def run_churn_org(
         ["gh", "repo", "list", validated_org, "--limit", "501", "--json", "nameWithOwner,isArchived"],
         label="gh repo list",
     )
-    repos_raw = data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        raise Fail("gh repo list returned unexpected response shape (expected list)")
+    repos_raw = data
     org_truncated = len(repos_raw) > 500
     active = sorted(
         (info for info in repos_raw[:500] if isinstance(info, dict) and not info.get("isArchived") and info.get("nameWithOwner")),
