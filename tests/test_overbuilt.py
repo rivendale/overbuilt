@@ -2076,6 +2076,8 @@ class Tests(unittest.TestCase):
                     f'RUN psql -c "SELECT * \\\n# note\nFROM users"\nFROM alpine:3\\\n@sha256:{dig}\n'
                     f"FROM alpine:3.20@sha256:\\\n{dig}\n"
                     f'RUN echo "<<EOF"\nFROM node:20\nCOPY <<EOF /m\nhi\nEOF\n'
+                    f'RUN MSG="use <<EOF here" true\nFROM node:20\nCOPY <<EOF /n\nhi\nEOF\n'
+                    f'RUN X="a " cat <<EOF\nFROM fake\nEOF\n'
                 ),
                 ".github/workflows/pr.yml": (
                     "on:\n  pull_request:\npermissions:\n  contents: read\nconcurrency:\n  group: pr\n"
@@ -2109,7 +2111,7 @@ class Tests(unittest.TestCase):
         by_kind: dict[str, list[dict]] = {}
         for f in ra["findings"]:
             by_kind.setdefault(f["kind"], []).append(f)
-        self.assertEqual([f["line"] for f in by_kind["unpinned_dockerfile_base"]], [2, 12, 23])
+        self.assertEqual([f["line"] for f in by_kind["unpinned_dockerfile_base"]], [2, 12, 23, 28])
         self.assertEqual([f["file"] for f in by_kind["workflow_pr_no_cancel_in_progress"]], [".github/workflows/pr.yml"])
         self.assertEqual([f["file"] for f in by_kind["workflow_unfiltered_deploy"]], [".github/workflows/dep-bad.yml"])
         self.assertEqual([(f["file"], f["line"]) for f in by_kind["shadowed_guard_hook"]], [(".claude/settings.json", 3)])

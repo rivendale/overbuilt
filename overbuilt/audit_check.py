@@ -12,7 +12,6 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
-import shlex
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -528,6 +527,40 @@ def _is_cli_settings(path: str) -> bool:
     return any(low == s or low.endswith("/" + s) for s in _CLI_SETTINGS_SUFFIXES)
 
 
+def _docker_words(line: str) -> list[str]:
+    """Split a Dockerfile instruction into quote-aware words (POSIX/BuildKit style)."""
+    words: list[str] = []
+    cur: list[str] = []
+    quote: str | None = None
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                cur.append(line[i])
+            elif ch == quote:
+                quote = None
+        elif ch in (" ", "\t"):
+            if cur:
+                words.append("".join(cur))
+                cur = []
+        elif ch == "\\" and i + 1 < n:
+            cur.append(ch)
+            i += 1
+            cur.append(line[i])
+        elif ch in ('"', "'"):
+            quote = ch
+            cur.append(ch)
+        else:
+            cur.append(ch)
+        i += 1
+    if cur:
+        words.append("".join(cur))
+    return words
+
+
 def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: set[int]) -> list[dict]:
     if not added_line_nums:
         return []
@@ -567,11 +600,7 @@ def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: se
             logical = prefix + lines[i].rstrip()
         if _HEREDOC_INST_RE.match(logical):
             later = {ln.strip() for ln in lines[i + 1:]}
-            try:
-                toks = shlex.split(logical, posix=False)
-            except ValueError:
-                toks = []
-            for tok in toks[1:]:
+            for tok in _docker_words(logical)[1:]:
                 hm = _HEREDOC_TOK_RE.fullmatch(tok)
                 if hm and hm.group(2) in later:
                     heredoc_delims.append(hm.group(2))
