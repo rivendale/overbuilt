@@ -11,7 +11,7 @@ from .common import Fail, repo_root, safe_text
 _LINE_SPLIT_RE = re.compile(r"\r\n|\n|\r")
 _YAML_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+:(?:\s|$)")
 _HARD_PROHIBITION_RE = re.compile(r"\b(?:NEVER|MUST NOT|DO NOT|ALWAYS run)\b")
-_KDD_RE = re.compile(r"^\s*#{1,4}\s+key\s+design\s+decisions\b", re.I | re.M)
+_KDD_RE = re.compile(r"^[ \t]*#{1,4}[ \t]+key[ \t]+design[ \t]+decisions\b", re.I | re.M)
 
 
 def _safe_path(root: Path, rel: str, setting: str = "agent_rule_files") -> Path | None:
@@ -135,7 +135,7 @@ def _detect_enforcement(root: Path) -> list[str]:
                 data = json.loads(fh.read(65536).decode("utf-8", "replace"))
             if isinstance(data, dict) and isinstance(data.get("hooks"), dict) and data["hooks"]:
                 found.append(rel)
-        except (OSError, ValueError, Fail):
+        except (OSError, ValueError, RecursionError, Fail):
             continue
     return found
 

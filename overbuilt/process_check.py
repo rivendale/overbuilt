@@ -19,7 +19,7 @@ from .common import DEFAULTS, Fail, clean_env, git, kind, repo_root, safe_text
 
 FIELDS = "number,title,body,headRefName,additions,deletions,files,comments,reviews,commits,createdAt,mergedAt,closedAt"
 OPEN_FIELDS = "number,title,isDraft,headRefName,createdAt,updatedAt,comments,reviews,commits"
-_KDD_RE = re.compile(r"^\s*#{1,4}\s+key\s+design\s+decisions\b", re.I | re.M)
+_KDD_RE = re.compile(r"^[ \t]*#{1,4}[ \t]+key[ \t]+design[ \t]+decisions\b", re.I | re.M)
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _MAX_SCAN_ENTRIES = 200_000
 
@@ -294,8 +294,8 @@ def render_summary(s: dict) -> str:
     return "\n".join(lines)
 
 
-def fetch_open(repo: str | None) -> list[dict]:
-    cmd = ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", OPEN_FIELDS]
+def fetch_open(repo: str | None) -> tuple[list[dict], bool]:
+    cmd = ["gh", "pr", "list", "--state", "open", "--limit", "1000", "--json", "number,isDraft"]
     if repo:
         cmd += ["--repo", repo]
     try:
@@ -304,8 +304,22 @@ def fetch_open(repo: str | None) -> list[dict]:
         raise Fail("the GitHub CLI (gh) is needed for process --stalled") from None
     if r.returncode != 0:
         raise Fail(f"gh pr list failed: {r.stderr.strip()}")
-    data = json.loads(r.stdout)
-    return data if isinstance(data, list) else []
+    listing = json.loads(r.stdout)
+    if not isinstance(listing, list):
+        return [], False
+    truncated = len(listing) >= 1000
+    details: list[dict] = []
+    for entry in listing:
+        if not isinstance(entry, dict) or entry.get("isDraft") or not isinstance(entry.get("number"), int):
+            continue
+        vcmd = ["gh", "pr", "view", str(entry["number"]), "--json", OPEN_FIELDS]
+        if repo:
+            vcmd += ["--repo", repo]
+        vr = subprocess.run(vcmd, capture_output=True, text=True)
+        if vr.returncode != 0:
+            raise Fail(f"gh pr view failed: {vr.stderr.strip()}")
+        details.append(json.loads(vr.stdout))
+    return details, truncated
 
 
 def find_stalled(prs: list[dict], *, now: datetime | None = None) -> dict:
@@ -339,11 +353,15 @@ def find_stalled(prs: list[dict], *, now: datetime | None = None) -> dict:
 
 
 def run_stalled(repo: str | None) -> dict:
-    return find_stalled(fetch_open(repo))
+    prs, truncated = fetch_open(repo)
+    res = find_stalled(prs)
+    res["truncated"] = truncated
+    return res
 
 
 def render_stalled(r: dict) -> str:
-    out = [f"process (stalled): checked {r['open_checked']} open non-draft PR(s); {len(r['stalled'])} awaiting response"]
+    note = " (list truncated at 1000)" if r.get("truncated") else ""
+    out = [f"process (stalled): checked {r['open_checked']} open non-draft PR(s){note}; {len(r['stalled'])} awaiting response"]
     for p in r["stalled"]:
         out.append(f"  ! #{safe_text(str(p['number']))} idle {p['idle_hours']}h after {p['bounces']} note(s): {safe_text(p['title'])}")
     if not r["stalled"]:
@@ -417,7 +435,7 @@ def run_leftovers(base: str = "main", cwd: str | Path = ".") -> dict:
             prunable.append(e["path"])
             continue
         try:
-            dirty = git(["--no-optional-locks", "status", "--porcelain"], wt).strip()
+            dirty = git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], wt).strip()
         except Fail:
             continue
         if dirty or not _SHA40_RE.fullmatch(e["head"]):

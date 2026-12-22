@@ -116,6 +116,7 @@ _SERVER_DEPLOY_ACTIONS = (
     "docker/build-push-action@",
     "google-github-actions/deploy-cloudrun@",
     "superfly/flyctl-actions@",
+    "superfly/flyctl-actions/setup-flyctl@",
     "aws-actions/amazon-ecs-deploy-task-definition@",
     "cloudflare/wrangler-action@",
 )
@@ -123,6 +124,12 @@ _DOCKER_FROM_RE = re.compile(
     r"^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?([^\s#]+)(?:[ \t]+AS[ \t]+([A-Za-z0-9_.-]+))?",
     re.I,
 )
+_WHOLE_VAR_RE = re.compile(r"\$(?:\w+|\{[^}]+\})")
+_HEREDOC_RE = re.compile(r"<<-?['\"]?([A-Za-z_][A-Za-z0-9_-]*)['\"]?")
+_FLOW_KEY_RE = re.compile(r"""(?:^|[{,])[ \t]*['"]?([A-Za-z0-9_-]+)['"]?[ \t]*:""")
+_BLOCK_SCALAR_VAL_RE = re.compile(r"""^[|>][+-]?\d*[+-]?$""")
+_CANCEL_EXPR_LINE_RE = re.compile(r"""^[ \t]+['\"]?cancel-in-progress['\"]?[ \t]*:[ \t]*['\"]?(?:true|\$\{\{.*?\}\})['\"]?[ \t]*$""", re.I)
+_CANCEL_EXPR_INLINE_RE = re.compile(r"""['\"]?cancel-in-progress['\"]?[ \t]*:[ \t]*['\"]?(?:true|\$\{\{.*?\}\})['\"]?(?=[ \t,}]|$)""", re.I)
 _SHA256_DIGEST_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$")
 _CLI_SETTINGS_SUFFIXES = (
     ".claude/settings.json",
@@ -526,21 +533,39 @@ def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: se
         return []
     out: list[dict] = []
     stages: set[str] = set()
-    in_cont = False
-    for lineno, raw in enumerate(text.splitlines(), 1):
+    heredoc_delims: list[str] = []
+    lines = [ln.rstrip("\r") for ln in text.split("\n")]
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        lineno = i + 1
         stripped = raw.strip()
+        if heredoc_delims:
+            if stripped == heredoc_delims[0]:
+                heredoc_delims.pop(0)
+            i += 1
+            continue
         if not stripped or stripped.startswith("#"):
+            i += 1
             continue
-        if in_cont:
-            in_cont = stripped.endswith("\\")
-            continue
-        m = _DOCKER_FROM_RE.match(raw)
+        span = {lineno}
+        logical = raw
+        while logical.rstrip().endswith("\\") and i + 1 < len(lines):
+            logical = logical.rstrip()[:-1] + " "
+            i += 1
+            span.add(i + 1)
+            nxt = lines[i]
+            if not nxt.strip().startswith("#"):
+                logical += nxt.strip()
+        for hm in _HEREDOC_RE.finditer(logical):
+            heredoc_delims.append(hm.group(1))
+        m = _DOCKER_FROM_RE.match(logical)
         if m:
             image, alias = m.group(1), m.group(2)
             if (
-                lineno in added_line_nums
+                (span & added_line_nums)
                 and image.lower() != "scratch"
-                and not image.startswith("$")
+                and not _WHOLE_VAR_RE.fullmatch(image)
                 and image.lower() not in stages
                 and not _SHA256_DIGEST_RE.search(image)
             ):
@@ -554,16 +579,20 @@ def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: se
                 })
             if alias:
                 stages.add(alias.lower())
-        in_cont = stripped.endswith("\\")
+        i += 1
     return out
 
 
 def _find_ask_line(text: str) -> int:
     in_perms = False
-    for lineno, line in enumerate(text.splitlines(), 1):
-        if re.search(r'"permissions"\s*:', line):
-            in_perms = True
-        elif in_perms and re.search(r'"ask"\s*:', line):
+    for lineno, line in enumerate(text.split("\n"), 1):
+        rest = line
+        if not in_perms:
+            pm = re.search(r'"permissions"\s*:', line)
+            if pm:
+                in_perms = True
+                rest = line[pm.end():]
+        if in_perms and re.search(r'"ask"\s*:', rest):
             return lineno
     return 1
 
@@ -574,7 +603,7 @@ def _audit_cli_settings(root: Path, path: str, safe_path: str) -> list[dict]:
         return []
     try:
         data = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return []
     if not isinstance(data, dict):
         return []
@@ -601,19 +630,32 @@ def _audit_cli_settings(root: Path, path: str, safe_path: str) -> list[dict]:
     return out
 
 
+def _push_keys_from_flow(text: str) -> set[str]:
+    inner = text.strip()
+    if inner.startswith("{") and inner.endswith("}"):
+        inner = inner[1:-1]
+    return set(_FLOW_KEY_RE.findall(inner))
+
+
+def _is_push_filtered(push_keys: set[str]) -> bool:
+    if push_keys & {"paths", "paths-ignore"}:
+        return True
+    return bool(push_keys & {"tags", "tags-ignore"}) and not bool(push_keys & {"branches", "branches-ignore"})
+
+
 def _parse_on_triggers(lines: list[str], on_line: int, on_rest: str) -> tuple[set[str], bool]:
     """Return (trigger_names, push_filtered) from top-level YAML `on:`."""
     stripped_rest = on_rest.strip()
     if stripped_rest:
         names = _inline_trigger_names(stripped_rest)
-        push_filtered = False
+        push_keys: set[str] = set()
         if stripped_rest.startswith("{") and stripped_rest.endswith("}") and "push" in names:
             pm = re.search(r"""(?:['"]?push['"]?)[ \t]*:[ \t]*\{([^}]*)\}""", stripped_rest)
             if pm:
-                push_filtered = any(k in pm.group(1) for k in ("paths:", "paths-ignore:", "tags:", "tags-ignore:"))
-        return names, push_filtered
+                push_keys = _push_keys_from_flow(pm.group(1))
+        return names, _is_push_filtered(push_keys)
     names: set[str] = set()
-    push_filtered = False
+    push_keys = set()
     child_indent: int | None = None
     in_push = False
     for raw in lines[on_line:]:
@@ -640,25 +682,25 @@ def _parse_on_triggers(lines: list[str], on_line: int, on_rest: str) -> tuple[se
                     if ev == "push":
                         in_push = True
                         rest = km.group(4).strip()
-                        if rest and any(k in rest for k in ("paths:", "paths-ignore:", "tags:", "tags-ignore:")):
-                            push_filtered = True
+                        if rest.startswith("{"):
+                            push_keys.update(_push_keys_from_flow(rest))
         elif in_push and indent > child_indent:
             km = _PROP_KEY_RE.match(clean)
-            if km and _key_name(km) in _PUSH_FILTER_KEYS:
-                push_filtered = True
-    return names, push_filtered
+            if km:
+                push_keys.add(_key_name(km))
+    return names, _is_push_filtered(push_keys)
 
 
 def _top_concurrency_cancels(lines: list[str], c_line: int, c_rest: str) -> bool:
     if c_rest.strip():
-        return bool(_CANCEL_TRUE_INLINE_RE.search(c_rest))
+        return bool(_CANCEL_EXPR_INLINE_RE.search(c_rest))
     for raw in lines[c_line:]:
         clean = _strip_yaml_comment(raw)
         if not clean.strip():
             continue
         if raw[0] not in (" ", "\t"):
             break
-        if _CANCEL_TRUE_LINE_RE.match(clean):
+        if _CANCEL_EXPR_LINE_RE.match(clean):
             return True
     return False
 
@@ -729,11 +771,26 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
     if cur_job is not None:
         job_blocks.append(cur_job)
 
-    # Track Pages and server/container deploy actions from actual uses: entries.
+    # Track Pages and server/container deploy actions from actual YAML uses: entries (skipping block scalars).
     is_pages = False
     is_server_deploy = False
+    scalar_indent: int | None = None
     for raw in lines:
-        um = _WF_USES_RE.match(_strip_yaml_comment(raw))
+        if not raw.strip():
+            continue
+        ind = len(raw) - len(raw.lstrip(" \t"))
+        if scalar_indent is not None:
+            if ind > scalar_indent:
+                continue
+            scalar_indent = None
+        clean = _strip_yaml_comment(raw)
+        if not clean.strip():
+            continue
+        km = _PROP_KEY_RE.match(clean) or _TOP_KEY_RE.match(clean)
+        if km and _BLOCK_SCALAR_VAL_RE.fullmatch(km.group(4).strip()):
+            scalar_indent = ind
+            continue
+        um = _WF_USES_RE.match(clean)
         if not um:
             continue
         ref = um.group(1)

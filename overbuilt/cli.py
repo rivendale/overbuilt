@@ -75,12 +75,29 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(repo_root() if need_repo else ".")
         flagged = False
         if a.cmd == "check":
-            rt = tests_check.run(a.base, cfg)
-            rr = rules_check.run(cfg)
-            ra = audit_check.run(a.base, cfg)
-            flags = [*rt["flags"], *rr["flags"], *ra["flags"]]
-            r = {"tests": rt, "rules": rr, "audit": ra, "flags": flags}
-            text = "\n\n".join([tests_check.render(rt), rules_check.render(rr), audit_check.render(ra)])
+            results: dict = {}
+            parts: list[str] = []
+            flags: list[str] = []
+            errors: list[str] = []
+            for name, fn, renderer in (
+                ("tests", lambda: tests_check.run(a.base, cfg), tests_check.render),
+                ("rules", lambda: rules_check.run(cfg), rules_check.render),
+                ("audit", lambda: audit_check.run(a.base, cfg), audit_check.render),
+            ):
+                try:
+                    res = fn()
+                    results[name] = res
+                    parts.append(renderer(res))
+                    flags.extend(res["flags"])
+                except Fail as e:
+                    results[name] = {"error": safe_text(str(e))}
+                    parts.append(f"{name}: error: {safe_text(str(e))}")
+                    errors.append(f"{name}: {safe_text(str(e))}")
+            r = {**results, "flags": flags, **({"errors": errors} if errors else {})}
+            text = "\n\n".join(parts)
+            if errors:
+                print(json.dumps(r, indent=2).replace("##[", "\\u0023\\u0023[") if a.json else text)
+                return 2
             flagged = bool(flags)
         elif a.cmd == "tests":
             if a.orphans:

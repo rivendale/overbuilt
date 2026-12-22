@@ -2067,23 +2067,32 @@ class Tests(unittest.TestCase):
         sha = "a" * 40
         dig = "0" * 64
         d = repo(
-            {"Dockerfile": "FROM python:3.11\n", "README.md": "ok\n"},
+            {"Dockerfile": "FROM python:3.11\n", "AGENTS.md": "NEVER leak keys.\n", "README.md": "ok\n"},
             {
-                "Dockerfile": f"FROM python:3.11\nFROM node:20 AS build\nFROM scratch\nFROM $BASE\nFROM build\nFROM alpine:3.20@sha256:{dig}\n",
+                "Dockerfile": (
+                    f"FROM python:3.11\nFROM ${{REG}}/node:20\nFROM alpine:3.20@sha256:{dig} \\\n  AS build\n"
+                    f"FROM scratch\nFROM $BASE\nFROM build\nCOPY <<EOF /msg\nFROM here\nEOF\n"
+                ),
                 ".github/workflows/pr.yml": (
                     "on:\n  pull_request:\npermissions:\n  contents: read\nconcurrency:\n  group: pr\n"
                     f"jobs:\n  t:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@{sha}\n"
+                    "      - run: |\n          echo '- uses: docker/build-push-action@v5'\n"
+                ),
+                ".github/workflows/pr-expr.yml": (
+                    "on:\n  pull_request:\npermissions:\n  contents: read\n"
+                    "concurrency:\n  group: pe\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
+                    f"jobs:\n  t:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@{sha}\n"
                 ),
                 ".github/workflows/dep-bad.yml": (
-                    "on:\n  push:\n    branches: [main]\npermissions:\n  contents: read\nconcurrency:\n  group: d\n"
+                    'on: {push: {branches: [main], tags: ["v*"]}}\npermissions:\n  contents: read\nconcurrency:\n  group: d\n'
                     f"jobs:\n  d:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: docker/build-push-action@{sha}\n"
                 ),
                 ".github/workflows/dep-ok.yml": (
-                    "on:\n  push:\n    paths: ['src/**']\npermissions:\n  contents: read\nconcurrency:\n  group: d2\n"
+                    'on: {push: {"paths": ["src/**"]}}\npermissions:\n  contents: read\nconcurrency:\n  group: d2\n'
                     f"jobs:\n  d:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: docker/build-push-action@{sha}\n"
                 ),
-                ".claude/settings.json": json.dumps({"hooks": {"PreToolUse": [{}]}, "permissions": {"ask": ["Bash(git:*)"]}}),
-                ".gemini/settings.json": json.dumps({"permissions": {"ask": ["Bash(rm:*)"]}}),
+                ".claude/settings.json": '{\n  "hooks": {"PreToolUse": [{}]},\n  "permissions": {"ask": ["Bash(git:*)"]}\n}\n',
+                ".gemini/settings.json": "[" * 1500,
             },
         )
         ra = audit_check.run("main", DEFAULTS, d)
@@ -2093,15 +2102,25 @@ class Tests(unittest.TestCase):
         self.assertEqual([f["line"] for f in by_kind["unpinned_dockerfile_base"]], [2])
         self.assertEqual([f["file"] for f in by_kind["workflow_pr_no_cancel_in_progress"]], [".github/workflows/pr.yml"])
         self.assertEqual([f["file"] for f in by_kind["workflow_unfiltered_deploy"]], [".github/workflows/dep-bad.yml"])
-        self.assertEqual([f["file"] for f in by_kind["shadowed_guard_hook"]], [".claude/settings.json"])
+        self.assertEqual([(f["file"], f["line"]) for f in by_kind["shadowed_guard_hook"]], [(".claude/settings.json", 3)])
 
         d_plain = repo({"AGENTS.md": "NEVER leak keys.\n", ".github/PULL_REQUEST_TEMPLATE.md": "## Summary\n"}, {"a.py": "x = 1\n"})
         rr_plain = rules_check.run(DEFAULTS, d_plain)
         self.assertEqual(rr_plain["pr_template_has_decisions"], False)
         self.assertTrue(any("hard-prohibition" in f for f in rr_plain["flags"]), rr_plain)
         self.assertIn("Key Design Decisions", rules_check.render(rr_plain))
-        self.assertEqual(rules_check.run(DEFAULTS, d)["flags"], [])
+        rr_ok = rules_check.run(DEFAULTS, d)
+        self.assertTrue(rr_ok["enforcement"])
+        self.assertEqual(rr_ok["files"][0]["hard_prohibitions"], 1)
+        self.assertEqual(rr_ok["flags"], [])
 
+        from unittest import mock
+        with mock.patch.object(process_check.subprocess, "run", side_effect=[
+            mock.Mock(returncode=0, stdout=json.dumps([{"number": 7, "isDraft": True}, {"number": 3, "isDraft": False}]), stderr=""),
+            mock.Mock(returncode=0, stdout=json.dumps({"number": 3, "title": "parked", "comments": [{"body": "n1", "createdAt": "2026-12-20T00:00:00Z"}], "reviews": [], "commits": []}), stderr=""),
+        ]) as m_run:
+            fetched, trunc = process_check.fetch_open("org/repo")
+        self.assertEqual(([p["number"] for p in fetched], trunc, m_run.call_count), ([3], False, 2))
         now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
         st = process_check.find_stalled([
             {"number": 1, "title": "draft", "isDraft": True, "comments": [{"body": "x", "createdAt": "2026-12-20T00:00:00Z"}], "commits": []},
