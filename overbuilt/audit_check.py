@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import shlex
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -126,7 +127,7 @@ _DOCKER_FROM_RE = re.compile(
 )
 _WHOLE_VAR_RE = re.compile(r"\$(?:\w+|\{[^}]+\})")
 _HEREDOC_INST_RE = re.compile(r"^[ \t]*(?:ONBUILD[ \t]+)?(?:RUN|COPY|ADD)[ \t]+", re.I)
-_HEREDOC_RE = re.compile(r"(?<!<)<<-?['\"]?([A-Za-z_][A-Za-z0-9_-]*)['\"]?(?![<A-Za-z0-9_-])")
+_HEREDOC_TOK_RE = re.compile(r"^\d*<<-?(['\"]?)([A-Za-z_][A-Za-z0-9_-]*)\1$")
 _SCALAR_KEY_RE = re.compile(r"""^([ \t]*(?:-[ \t]+)?)(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))[ \t]*:(.*)$""")
 _FLOW_KEY_RE = re.compile(r"""(?:^|[{,])[ \t]*['"]?([A-Za-z0-9_-]+)['"]?[ \t]*:""")
 _BLOCK_SCALAR_VAL_RE = re.compile(r"""^[|>][+-]?\d*[+-]?$""")
@@ -563,14 +564,17 @@ def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: se
                 break
             i = j
             span.add(i + 1)
-            nxt = lines[i].strip()
-            sep = "" if (not prefix or nxt.startswith("@")) else " "
-            logical = prefix + sep + nxt
+            logical = prefix + lines[i].rstrip()
         if _HEREDOC_INST_RE.match(logical):
             later = {ln.strip() for ln in lines[i + 1:]}
-            for hm in _HEREDOC_RE.finditer(logical):
-                if hm.group(1) in later:
-                    heredoc_delims.append(hm.group(1))
+            try:
+                toks = shlex.split(logical, posix=False)
+            except ValueError:
+                toks = []
+            for tok in toks[1:]:
+                hm = _HEREDOC_TOK_RE.fullmatch(tok)
+                if hm and hm.group(2) in later:
+                    heredoc_delims.append(hm.group(2))
         m = _DOCKER_FROM_RE.match(logical)
         if m:
             image, alias = m.group(1), m.group(2)
