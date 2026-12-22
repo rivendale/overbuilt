@@ -113,10 +113,13 @@ class Tests(unittest.TestCase):
         for bad_n in (0, -1):
             with self.assertRaises(Fail, msg=bad_n):
                 break_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, d, samples=bad_n)
-        self.assertIn("could not be removed", break_check.render({
+        rendered_left = break_check.render({
             "candidates": 0, "results": [], "noticed": 0, "unnoticed": 0,
-            "timeout": 0, "unclear": 0, "left_behind": "/tmp/stale-tree",
-        }))
+            "timeout": 0, "unclear": 0, "left_behind": "/tmp/stale tree",
+            "cleanup_note": "git worktree list failed; verify removal",
+        })
+        self.assertIn("git worktree list failed", rendered_left)
+        self.assertIn("git worktree remove --force '/tmp/stale tree'", rendered_left)
 
     def test_old_check_tells_tests_that_need_the_change_from_tests_that_pass_without_it(self):
         was = SHOP.replace("100", "50")
@@ -463,11 +466,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(Fail) as cm_cred:
             words_check.read("https://u:pw@example.org/")
         self.assertNotIn("pw", str(cm_cred.exception))
-        fake_sock = mock.MagicMock()
-        fake_sock.getpeername.return_value = ("127.0.0.1", 80)
-        with self.assertRaisesRegex(ValueError, "non-public"):
-            common._wrap_create_connection(lambda addr, *a, **kw: fake_sock)(("example.org", 80))
-        fake_sock.close.assert_called_once()
+        import urllib.request as _ur
+        for rebind_url in ("http://example.org/", "https://example.org/"):
+            fake_sock = mock.MagicMock()
+            fake_sock.getpeername.return_value = ("127.0.0.1", 443)
+            with mock.patch.object(common, "validate_url", side_effect=lambda u, **kw: u), \
+                 mock.patch.object(_ur, "getproxies", return_value={}), \
+                 mock.patch("socket.create_connection", return_value=fake_sock):
+                with self.assertRaisesRegex(ValueError, "non-public", msg=rebind_url):
+                    common.open_url(_ur.Request(rebind_url), timeout=1)
+            fake_sock.close.assert_called_once()
         with mock.patch.object(words_check, "_open_url") as m_open:
             resp = mock.MagicMock()
             resp.read.return_value = b"x" * (words_check._MAX_BODY_BYTES + 1)

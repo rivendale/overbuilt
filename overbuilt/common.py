@@ -162,7 +162,7 @@ def _uses_proxy(url: str) -> bool:
     scheme = parsed.scheme.lower()
     if not urllib.request.getproxies().get(scheme):
         return False
-    return not urllib.request.proxy_bypass(parsed.hostname or "")
+    return not urllib.request.proxy_bypass(parsed.netloc)
 
 
 def _make_safe_handlers(allow_origin: tuple[str, str, int] | None):
@@ -182,17 +182,12 @@ def _make_safe_handlers(allow_origin: tuple[str, str, int] | None):
             self._create_connection = _wrap_create_connection(self._create_connection)
 
     class _SafeHTTPHandler(urllib.request.HTTPHandler):
-        def http_open(self, req):  # type: ignore[override]
-            return self.do_open(_SafeHTTPConn if _should_check(req) else http.client.HTTPConnection, req)
+        def do_open(self, http_class, req, **kw):  # type: ignore[override]
+            return super().do_open(_SafeHTTPConn if _should_check(req) else http_class, req, **kw)
 
     class _SafeHTTPSHandler(urllib.request.HTTPSHandler):
-        def https_open(self, req):  # type: ignore[override]
-            return self.do_open(
-                _SafeHTTPSConn if _should_check(req) else http.client.HTTPSConnection,
-                req,
-                context=self._context,
-                check_hostname=self._check_hostname,
-            )
+        def do_open(self, http_class, req, **kw):  # type: ignore[override]
+            return super().do_open(_SafeHTTPSConn if _should_check(req) else http_class, req, **kw)
 
     return _SafeHTTPHandler(), _SafeHTTPSHandler()
 

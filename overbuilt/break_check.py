@@ -11,6 +11,7 @@ import io
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -387,9 +388,11 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     mounted: list[tuple[Copy, Path]] = []
     results = []
     fail_exc: Fail | None = None
+    worktree_added = False
     rm_rc = 0
     try:
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
+        worktree_added = True
         copy = Copy(tree)
         # Run from the same place inside the copy as the user stood in the repository.
         here = tree / (pkg if pkg is not None else Path(cwd).resolve().relative_to(root.resolve()))
@@ -434,26 +437,31 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         fail_exc = e
     finally:
         _unmount_links(mounted)
-        rm_rc = subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
-                               env=clean_env()).returncode
+        if worktree_added:
+            rm_rc = subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
+                                   env=clean_env()).returncode
         shutil.rmtree(tmp, ignore_errors=True)
-    left_note = ""
-    try:
-        listed = git(["worktree", "list", "--porcelain"], cwd)
-        if str(tree) in listed:
-            left_note = str(tree)
-        elif rm_rc != 0:
-            left_note = f"{tree} (worktree remove exited {rm_rc})"
-    except Fail:
-        left_note = f"{tree} (worktree list failed; verify removal)"
+    left_behind = ""
+    cleanup_note = ""
+    if worktree_added:
+        try:
+            listed = git(["worktree", "list", "--porcelain"], cwd)
+            if str(tree) in listed:
+                left_behind = str(tree)
+                if rm_rc != 0:
+                    cleanup_note = f"git worktree remove exited {rm_rc}"
+        except Fail:
+            left_behind = str(tree)
+            cleanup_note = "git worktree list failed; verify removal"
     if fail_exc is not None:
-        if left_note:
-            raise Fail(f"{fail_exc}; temporary worktree cleanup needs attention: git worktree remove --force {safe_text(left_note)}") from None
+        if left_behind:
+            note = f" ({cleanup_note})" if cleanup_note else ""
+            raise Fail(f"{fail_exc}; temporary worktree cleanup needs attention{note}: git worktree remove --force {shlex.quote(safe_text(left_behind))}") from None
         raise fail_exc
     count = lambda o: sum(r["outcome"] == o for r in results)
     return {"candidates": len(candidates), "results": results, "noticed": count("noticed"),
             "unnoticed": count("unnoticed"), "timeout": count("timeout"), "unclear": count("unclear"),
-            "left_behind": left_note}
+            "left_behind": left_behind, "cleanup_note": cleanup_note}
 
 
 def render(r: dict) -> str:
@@ -470,5 +478,6 @@ def render(r: dict) -> str:
             if x["tests_said"]:
                 out.append(f"              tests said: {safe_text(x['tests_said'])}")
     if r["left_behind"]:
-        out.append(f"  a temporary worktree could not be removed: git worktree remove --force {safe_text(r['left_behind'])}")
+        note = f" ({safe_text(r['cleanup_note'])})" if r.get("cleanup_note") else ""
+        out.append(f"  a temporary worktree could not be removed{note}: git worktree remove --force {shlex.quote(safe_text(r['left_behind']))}")
     return "\n".join(out)
