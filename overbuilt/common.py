@@ -46,7 +46,15 @@ DEFAULTS = {
     "link_into_trees": [],
     "audit_allow_paths": [],
     "gate_commands": [],
-    "process_carrier_branches": ["merge-train/*", "gh-readonly-queue/*"],
+    "process_carrier_branches": [
+        "merge-train/*",
+        "gh-readonly-queue/*",
+        "steward/train/*",
+        "train/*",
+        "merge-queue/*",
+    ],
+    "conflict_magnet_include_drafts": False,
+    "conflict_magnet_draft_label": "",
 }
 
 
@@ -276,20 +284,23 @@ def clean_rel_path(value: str, label: str, allow_empty: bool = False) -> str:
     return "/".join(parts)
 
 
-def load_config(root: str | Path = ".") -> dict:
+def load_config_file(path: str | Path, *, require_exists: bool = False) -> dict:
     cfg = dict(DEFAULTS)
-    f = Path(root) / ".overbuilt.toml"
+    f = Path(path)
+    label = f.name if f.name == ".overbuilt.toml" else safe_text(str(path))
     if f.is_symlink():
-        raise Fail(".overbuilt.toml: symlinks are not allowed")
+        raise Fail(f"{label}: symlinks are not allowed")
+    if require_exists and not f.is_file():
+        raise Fail(f"{label}: config file not found or not a regular file")
     if f.exists():
         try:
             with open(f, "rb") as fh:
                 user = tomllib.load(fh)
         except (OSError, tomllib.TOMLDecodeError) as e:
-            raise Fail(f".overbuilt.toml: {e}") from None
+            raise Fail(f"{label}: {e}") from None
         for key, value in user.items():
             if key not in DEFAULTS:
-                raise Fail(f".overbuilt.toml: unknown key '{key}'")
+                raise Fail(f"{label}: unknown key '{key}'")
             want = DEFAULTS[key]
             if key == "break_fail_codes":
                 ok = isinstance(value, list) and all(type(v) is int and 0 < v < 126 for v in value)
@@ -333,6 +344,10 @@ def load_config(root: str | Path = ".") -> dict:
                     isinstance(v, str) and bool(v.strip()) and v == v.strip() and not _CTRL.search(v)
                     for v in value
                 )
+            elif key == "conflict_magnet_draft_label":
+                ok = isinstance(value, str) and value == value.strip() and not _CTRL.search(value)
+            elif isinstance(want, bool):
+                ok = type(value) is bool
             elif isinstance(want, list):
                 ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
             elif isinstance(want, int):
@@ -346,13 +361,17 @@ def load_config(root: str | Path = ".") -> dict:
                 except OverflowError:
                     ok = False
             if not ok:
-                raise Fail(f".overbuilt.toml: '{key}' must be {_shape(key)}")
+                raise Fail(f"{label}: '{key}' must be {_shape(key)}")
             cfg[key] = value
             if key == "test_globs":
                 cfg["_explicit_test_globs"] = True
             elif key == "gate_commands":
                 cfg["_explicit_gate_commands"] = True
     return cfg
+
+
+def load_config(root: str | Path = ".") -> dict:
+    return load_config_file(Path(root) / ".overbuilt.toml", require_exists=False)
 
 
 def _shape(key: str) -> str:
@@ -371,6 +390,10 @@ def _shape(key: str) -> str:
         return "a list of non-empty gate command strings without control characters"
     if key == "process_carrier_branches":
         return "a list of non-empty branch glob patterns without control characters"
+    if key == "conflict_magnet_include_drafts":
+        return "true or false"
+    if key == "conflict_magnet_draft_label":
+        return "a label name string without leading/trailing spaces or control characters"
     if isinstance(want, list):
         return "a list of strings"
     return "a whole number above zero" if isinstance(want, int) else "a number above zero"

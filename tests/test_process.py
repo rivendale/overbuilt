@@ -332,6 +332,138 @@ class TestsProcess(unittest.TestCase):
             _, ib, _, trunc = process_check.fetch_backlog(org="org")
             self.assertEqual((ib["org/no-issues"], len(ib["org/full"]), trunc), ([], 500, False))
 
+    def test_churn_pagination_retry_partial_drafts_and_org_config(self):
+        import contextlib, io, tempfile
+        from datetime import datetime, timezone
+        from unittest import mock
+        from overbuilt import cli, common
+
+        now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        # #84: expanded default carrier patterns match steward/train/*, train/*, merge-queue/*
+        for br in ("steward/train/1", "train/42", "merge-queue/9"):
+            self.assertTrue(process_check._is_carrier_branch(br, DEFAULTS["process_carrier_branches"]), br)
+
+        # #85: draft PRs excluded by default, included via include_drafts or draft_labels (case-insensitive)
+        draft_prs = [
+            {"number": 1, "state": "OPEN", "isDraft": False, "headRefName": "f/1",
+             "createdAt": "2026-12-21T00:00:00Z", "updatedAt": "2026-12-21T00:00:00Z",
+             "files": [{"path": "lock.json"}], "labels": []},
+            {"number": 2, "state": "OPEN", "isDraft": True, "headRefName": "f/2",
+             "createdAt": "2026-12-21T00:00:00Z", "updatedAt": "2026-12-21T00:00:00Z",
+             "files": [{"path": "lock.json"}], "labels": [{"name": "Ready"}]},
+            {"number": 3, "state": "OPEN", "isDraft": True, "headRefName": "f/3",
+             "createdAt": "2026-12-21T00:00:00Z", "updatedAt": "2026-12-21T00:00:00Z",
+             "files": [{"path": "lock.json"}], "labels": {"nodes": [{"name": "ready"}]}},
+            {"number": 4, "state": "OPEN", "isDraft": True, "headRefName": "f/4",
+             "createdAt": "2026-12-21T00:00:00Z", "updatedAt": "2026-12-21T00:00:00Z",
+             "files": [{"path": "wip.py"}], "labels": []},
+        ]
+        self.assertEqual(process_check.analyze_churn(draft_prs, now=now)["open_prs"], 1)
+        all_d = process_check.analyze_churn(draft_prs, now=now, include_drafts=True)
+        self.assertEqual((all_d["open_prs"], all_d["open_draft_prs"], len(all_d["conflict_magnets"])), (4, 3, 1))
+        self.assertIn("(across 4 open PRs, 3 draft)", process_check.render_churn(all_d))
+        lbl_d = process_check.analyze_churn(draft_prs, now=now, draft_labels=["ready"])
+        self.assertEqual((lbl_d["open_prs"], lbl_d["open_draft_prs"]), (3, 2))
+        self.assertIn("(2 draft)", lbl_d["flags"][0])
+
+        # #86: multi-page GraphQL pagination, normalization, transient 502/truncated-JSON retry, and partial page 2
+        def gnode(num, carrier=False):
+            return {
+                "number": num, "title": f"p{num}", "state": "MERGED", "isDraft": False,
+                "headRefName": f"train/{num}" if carrier else f"feat/{num}",
+                "createdAt": "2026-12-21T10:00:00Z", "closedAt": "2026-12-21T11:00:00Z",
+                "mergedAt": "2026-12-21T11:00:00Z", "updatedAt": "2026-12-21T11:00:00Z",
+                "labels": {"nodes": [{"name": "ready"}]}, "files": {"nodes": [{"path": "a.py"}]},
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [{"conclusion": "SUCCESS", "status": "COMPLETED"}]}}}}]},
+            }
+
+        def gql_page(nodes, has_next, cursor):
+            return json.dumps({"data": {"repository": {"pullRequests": {
+                "pageInfo": {"hasNextPage": has_next, "endCursor": cursor}, "nodes": nodes}}}})
+
+        seq = [
+            mock.MagicMock(returncode=1, stdout="", stderr="HTTP 502 Bad Gateway"),
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(1, True), gnode(2, True)], True, "c1")),
+            mock.MagicMock(returncode=0, stdout="{trunc"),
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(3, True), gnode(4, True)], True, "c2")),
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(5, True)], True, "c2")),  # repeated cursor guard
+        ]
+        sleeps = []
+        with mock.patch.object(process_check.subprocess, "run", side_effect=seq):
+            prs, trunc, warns = process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=2, sleep=sleeps.append)
+        self.assertEqual(([p["number"] for p in prs], trunc, warns, len(sleeps)), ([1, 2, 3, 4], True, [], 2))
+        self.assertEqual(prs[0]["labels"], [{"name": "ready"}])
+        self.assertEqual(prs[0]["statusCheckRollup"], [{"conclusion": "SUCCESS", "status": "COMPLETED"}])
+
+        # Page 1 failure raises Fail; page 2 transient failure preserves page 1 with warning
+        with mock.patch.object(process_check.subprocess, "run", side_effect=[
+            mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
+        ] * 2):
+            with self.assertRaises(Fail):
+                process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=1, sleep=lambda _: None)
+        with mock.patch.object(process_check.subprocess, "run", side_effect=[
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(10, True), gnode(11, True)], True, "c1")),
+            mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
+            mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
+        ]):
+            pprs, ptrunc, pwarns = process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=1, sleep=lambda _: None)
+        self.assertEqual(([p["number"] for p in pprs], ptrunc, len(pwarns)), ([10, 11], False, 1))
+        rendered_p = process_check.render_churn(process_check.analyze_churn(pprs, now=now, warnings=pwarns))
+        self.assertIn("(partial)", rendered_p)
+        self.assertIn("? warning: partial PR list after 2 PR(s)", rendered_p)
+
+        # #84: run_churn_org skips archived repos, aggregates totals/flags, and survives a transient single-repo error
+        repo_list = [
+            {"nameWithOwner": "org/arch", "isArchived": True},
+            {"nameWithOwner": "org/down", "isArchived": False},
+            {"nameWithOwner": "org/live", "isArchived": False},
+        ]
+        def fake_rc(repo, *_a, **_kw):
+            if repo == "org/down":
+                raise process_check._TransientGhError("502 on down")
+            return {"window_days": 60, "prs_checked": 2, "carrier_total": 2, "carrier_aborted": 2,
+                    "carrier_abort_rate": 1.0, "rapid_aborts": [], "rebase_bounces": [],
+                    "open_prs": 3, "open_draft_prs": 1, "conflict_magnets": [], "truncated": False,
+                    "partial": False, "warnings": [], "flags": ["merge-train abort rate 100% (2/2 closed carrier PRs unmerged)"]}
+        with mock.patch.object(process_check, "_run_gh_json", return_value=repo_list), \
+                mock.patch.object(process_check, "run_churn", side_effect=fake_rc):
+            org_r = process_check.run_churn_org("org", DEFAULTS, include_drafts=True)
+        self.assertEqual((org_r["repos_checked"], org_r["carrier_aborted"], org_r["partial"]), (1, 2, True))
+        self.assertIn("org/live: merge-train abort rate", process_check.render_churn_org(org_r))
+        self.assertIn("? warning: skipped org/down", process_check.render_churn_org(org_r))
+
+        # Config validation (bool vs int pitfall, draft label, --config symlink) and CLI flags
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "org.toml"
+            cfg_p.write_text('process_carrier_branches = ["custom/*"]\nconflict_magnet_include_drafts = true\nconflict_magnet_draft_label = "ready"\n', encoding="utf-8")
+            loaded = common.load_config_file(cfg_p, require_exists=True)
+            self.assertEqual((loaded["process_carrier_branches"], loaded["conflict_magnet_include_drafts"], loaded["conflict_magnet_draft_label"]), (["custom/*"], True, "ready"))
+            bad_bool = Path(td) / "bad.toml"
+            bad_bool.write_text("conflict_magnet_include_drafts = 1\n", encoding="utf-8")
+            with self.assertRaises(Fail):
+                common.load_config_file(bad_bool, require_exists=True)
+            sym = Path(td) / "sym.toml"
+            sym.symlink_to(cfg_p)
+            with self.assertRaises(Fail):
+                common.load_config_file(sym, require_exists=True)
+            out_buf = io.StringIO()
+            with mock.patch.object(process_check, "run_churn_org", return_value=org_r) as m_org, \
+                    contextlib.redirect_stdout(out_buf):
+                rc = cli.main(["process", "--churn", "--org", "org", "--config", str(cfg_p),
+                               "--carrier-branch", "bot/*", "--include-drafts", "--draft-label", "queued"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(m_org.call_args.kwargs["carrier_patterns"], ["bot/*"])
+            self.assertEqual(m_org.call_args.kwargs["draft_labels"], ["queued"])
+        for bad_argv in (
+            ["process", "--backlog", "--include-drafts"],
+            ["process", "--backlog", "--carrier-branch", "x/*"],
+            ["process", "--churn", "--org", "org", "--repo", "org/r"],
+            ["process", "--churn", "--draft-label", ""],
+            ["process", "--churn", "--carrier-branch", " bad "],
+        ):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(bad_argv), 2, bad_argv)
+
 
 
 if __name__ == "__main__":

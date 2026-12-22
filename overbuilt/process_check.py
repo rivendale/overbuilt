@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import time
 
 from .common import DEFAULTS, Fail, clean_env, git, kind, repo_root, safe_text
 
@@ -475,10 +476,161 @@ def render_leftovers(r: dict) -> str:
 
 CHURN_LIST_FIELDS = "number,title,state,isDraft,headRefName,createdAt,closedAt,mergedAt,updatedAt,files,statusCheckRollup"
 CHURN_DETAIL_FIELDS = "comments,reviews,commits"
+CHURN_PAGE_SIZE = 25
+_CHURN_GRAPHQL = """query($owner: String!, $name: String!, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: $first, after: $after, states: [OPEN, CLOSED, MERGED], orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        title
+        state
+        isDraft
+        headRefName
+        createdAt
+        closedAt
+        mergedAt
+        updatedAt
+        labels(first: 20) { nodes { name } }
+        files(first: 100) { nodes { path } }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                contexts(first: 50) {
+                  nodes {
+                    ... on CheckRun { conclusion status }
+                    ... on StatusContext { state }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"""
+_TRANSIENT_GH_RE = re.compile(
+    r"\b(?:502|503|504)\b|bad gateway|gateway timeout|unexpected end of json"
+    r"|something went wrong while executing|connection reset|timed out|eof\b",
+    re.I,
+)
 _MERGE_MAIN_RE = re.compile(r"^Merge (?:branch|remote-tracking branch) '(?:origin/)?(?:main|master)'", re.I)
 _FAILED_CONCLUSIONS = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"})
 _AUTO_BOT_LOGINS = frozenset({"dependabot[bot]", "app/dependabot", "renovate[bot]", "app/renovate"})
 _GH_TIMEOUT_SEC = 60
+
+
+class _TransientGhError(Fail):
+    """Retryable GitHub gateway, timeout, or truncated-JSON failure."""
+
+
+def _run_gh_json(cmd: list[str], *, label: str, retries: int = 2, sleep=time.sleep) -> object:
+    attempts = max(0, retries) + 1
+    for attempt in range(attempts):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC)
+        except FileNotFoundError:
+            raise Fail("the GitHub CLI (gh) is needed for process --churn") from None
+        except subprocess.TimeoutExpired:
+            if attempt + 1 < attempts:
+                sleep(0.5 * (2 ** attempt))
+                continue
+            raise _TransientGhError(f"{label} timed out") from None
+        if r.returncode != 0:
+            err = (r.stderr or "").strip()
+            transient = bool(_TRANSIENT_GH_RE.search(err))
+            if transient and attempt + 1 < attempts:
+                sleep(0.5 * (2 ** attempt))
+                continue
+            if transient:
+                raise _TransientGhError(f"{label} failed: {err}")
+            raise Fail(f"{label} failed: {err}")
+        try:
+            payload = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            if attempt + 1 < attempts:
+                sleep(0.5 * (2 ** attempt))
+                continue
+            raise _TransientGhError(f"{label} returned truncated/invalid JSON") from None
+        if isinstance(payload, dict) and payload.get("errors") and not payload.get("data"):
+            msgs = "; ".join(
+                str(e.get("message") or e) for e in (payload.get("errors") or ()) if isinstance(e, dict) or e
+            )
+            transient = bool(_TRANSIENT_GH_RE.search(msgs))
+            if transient and attempt + 1 < attempts:
+                sleep(0.5 * (2 ** attempt))
+                continue
+            if transient:
+                raise _TransientGhError(f"{label} GraphQL error: {msgs}")
+            raise Fail(f"{label} GraphQL error: {msgs}")
+        return payload
+    raise _TransientGhError(f"{label} failed")
+
+
+def _resolve_owner_repo(repo: str | None, *, retries: int = 2, sleep=time.sleep) -> tuple[str, str]:
+    if repo is not None:
+        owner, name = _validate_repo(repo).split("/", 1)
+        return owner, name
+    data = _run_gh_json(["gh", "repo", "view", "--json", "nameWithOwner"], label="gh repo view", retries=retries, sleep=sleep)
+    full = data.get("nameWithOwner") if isinstance(data, dict) else ""
+    if not isinstance(full, str) or "/" not in full:
+        raise Fail("could not determine GitHub repository owner/name")
+    owner, name = _validate_repo(full).split("/", 1)
+    return owner, name
+
+
+def _normalize_graphql_pr(node: dict) -> dict:
+    files_obj = node.get("files")
+    file_nodes = files_obj.get("nodes") if isinstance(files_obj, dict) else ()
+    labels_obj = node.get("labels")
+    label_nodes = labels_obj.get("nodes") if isinstance(labels_obj, dict) else ()
+    rollup_nodes: list[dict] = []
+    commits_obj = node.get("commits")
+    commit_nodes = commits_obj.get("nodes") if isinstance(commits_obj, dict) else ()
+    if isinstance(commit_nodes, list) and commit_nodes:
+        last = commit_nodes[-1]
+        commit = last.get("commit") if isinstance(last, dict) else None
+        rollup = commit.get("statusCheckRollup") if isinstance(commit, dict) else None
+        contexts = rollup.get("contexts") if isinstance(rollup, dict) else None
+        ctx_nodes = contexts.get("nodes") if isinstance(contexts, dict) else ()
+        if isinstance(ctx_nodes, list):
+            rollup_nodes = [c for c in ctx_nodes if isinstance(c, dict)]
+    return {
+        "number": node.get("number"),
+        "title": node.get("title"),
+        "state": node.get("state"),
+        "isDraft": bool(node.get("isDraft")),
+        "headRefName": node.get("headRefName"),
+        "createdAt": node.get("createdAt"),
+        "closedAt": node.get("closedAt"),
+        "mergedAt": node.get("mergedAt"),
+        "updatedAt": node.get("updatedAt"),
+        "labels": [
+            {"name": lb["name"]}
+            for lb in (label_nodes or ())
+            if isinstance(lb, dict) and isinstance(lb.get("name"), str)
+        ],
+        "files": [
+            {"path": f["path"]}
+            for f in (file_nodes or ())
+            if isinstance(f, dict) and isinstance(f.get("path"), str)
+        ],
+        "statusCheckRollup": rollup_nodes,
+    }
+
+
+def _pr_label_names(pr: dict) -> set[str]:
+    raw = pr.get("labels")
+    if isinstance(raw, dict):
+        raw = raw.get("nodes")
+    names: set[str] = set()
+    for item in raw or ():
+        val = item.get("name") if isinstance(item, dict) else (item if isinstance(item, str) else "")
+        if isinstance(val, str) and val.strip():
+            names.add(val.strip().lower())
+    return names
 
 
 def _is_carrier_branch(head_ref: str, patterns: tuple[str, ...] | list[str]) -> bool:
@@ -558,13 +710,16 @@ def _is_zero_net_diff(before_sha: str, after_sha: str, cwd: str | Path | None) -
 def analyze_churn(
     prs: list[dict],
     *,
-    carrier_patterns: list[str] | tuple[str, ...] = ("merge-train/*", "gh-readonly-queue/*"),
+    carrier_patterns: list[str] | tuple[str, ...] = tuple(DEFAULTS["process_carrier_branches"]),
     window_days: int = 60,
     conflict_threshold: float = 0.30,
     rapid_abort_sec: int = 60,
+    include_drafts: bool = False,
+    draft_labels: list[str] | tuple[str, ...] = (),
     now: datetime | None = None,
     cwd: str | Path | None = None,
     truncated: bool = False,
+    warnings: list[str] | None = None,
 ) -> dict:
     ref = now or datetime.now(timezone.utc)
     cutoff_sec = window_days * 86400
@@ -573,7 +728,11 @@ def analyze_churn(
     rapid_aborts: list[dict] = []
     rebase_bounces: list[dict] = []
     open_file_counts: dict[str, int] = {}
-    open_prs = 0
+    open_non_draft_prs = 0
+    open_draft_prs = 0
+    norm_draft_labels = {lbl.strip().lower() for lbl in draft_labels if isinstance(lbl, str) and lbl.strip()}
+    want_drafts = bool(include_drafts) or bool(norm_draft_labels)
+    warn_list = list(warnings or ())
 
     in_window = 0
     for pr in prs:
@@ -586,15 +745,22 @@ def analyze_churn(
         merged = _parse_ts(pr.get("mergedAt"))
         updated = _parse_ts(pr.get("updatedAt"))
         is_carrier = _is_carrier_branch(head_ref, carrier_patterns)
-        is_open_non_draft = state == "OPEN" and not pr.get("isDraft")
-        if is_open_non_draft and not is_carrier:
-            open_prs += 1
-            seen_paths = {
-                f["path"] for f in pr.get("files") or ()
-                if isinstance(f, dict) and isinstance(f.get("path"), str) and f["path"]
-            }
-            for p in seen_paths:
-                open_file_counts[p] = open_file_counts.get(p, 0) + 1
+        is_draft = bool(pr.get("isDraft"))
+        if state == "OPEN" and not is_carrier:
+            counted_open = False
+            if not is_draft:
+                open_non_draft_prs += 1
+                counted_open = True
+            elif want_drafts and (not norm_draft_labels or bool(_pr_label_names(pr) & norm_draft_labels)):
+                open_draft_prs += 1
+                counted_open = True
+            if counted_open:
+                seen_paths = {
+                    f["path"] for f in pr.get("files") or ()
+                    if isinstance(f, dict) and isinstance(f.get("path"), str) and f["path"]
+                }
+                for p in seen_paths:
+                    open_file_counts[p] = open_file_counts.get(p, 0) + 1
         activity = closed or merged or updated or created
         if activity is not None and (ref - activity).total_seconds() > cutoff_sec:
             continue
@@ -659,6 +825,7 @@ def analyze_churn(
                 })
                 break
 
+    open_prs = open_non_draft_prs + open_draft_prs
     carrier_total = carrier_merged + carrier_aborted
     raw_abort_rate = (carrier_aborted / carrier_total) if carrier_total else 0.0
     abort_rate = round(raw_abort_rate, 3)
@@ -678,7 +845,8 @@ def analyze_churn(
         flags.append(f"{len(rebase_bounces)} PR(s) bounced to re-review after a merge-from-main commit")
     if conflict_magnets:
         top = conflict_magnets[0]
-        flags.append(f"{len(conflict_magnets)} conflict-magnet file(s) (>= {round(conflict_threshold * 100)}% of {open_prs} open PRs; top: {top['path']} in {top['open_prs']})")
+        draft_note = f" ({open_draft_prs} draft)" if open_draft_prs else ""
+        flags.append(f"{len(conflict_magnets)} conflict-magnet file(s) (>= {round(conflict_threshold * 100)}% of {open_prs} open PRs{draft_note}; top: {top['path']} in {top['open_prs']})")
 
     return {
         "window_days": window_days,
@@ -689,36 +857,81 @@ def analyze_churn(
         "rapid_aborts": rapid_aborts,
         "rebase_bounces": rebase_bounces,
         "open_prs": open_prs,
+        "open_non_draft_prs": open_non_draft_prs,
+        "open_draft_prs": open_draft_prs,
         "conflict_magnets": conflict_magnets,
         "truncated": truncated,
+        "partial": bool(warn_list),
+        "warnings": warn_list,
         "flags": flags,
     }
 
 
-def fetch_churn(repo: str | None, limit: int = 100, *, carrier_patterns: list[str] | tuple[str, ...] = ("merge-train/*", "gh-readonly-queue/*"), window_days: int = 60) -> tuple[list[dict], bool]:
-    cmd = ["gh", "pr", "list", "--state", "all", "--limit", str(limit + 1), "--json", CHURN_LIST_FIELDS]
-    if repo:
-        cmd += ["--repo", _validate_repo(repo)]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC)
-    except FileNotFoundError:
-        raise Fail("the GitHub CLI (gh) is needed for process --churn") from None
-    except subprocess.TimeoutExpired:
-        raise Fail("gh pr list timed out") from None
-    if r.returncode != 0:
-        raise Fail(f"gh pr list failed: {r.stderr.strip()}")
-    data = json.loads(r.stdout)
-    if not isinstance(data, list):
-        return [], False
-    truncated = len(data) > limit
-    prs = data[:limit]
+def fetch_churn(
+    repo: str | None,
+    limit: int = 100,
+    *,
+    carrier_patterns: list[str] | tuple[str, ...] | None = None,
+    window_days: int = 60,
+    page_size: int = CHURN_PAGE_SIZE,
+    retries: int = 2,
+    sleep=time.sleep,
+) -> tuple[list[dict], bool, list[str]]:
+    patterns = DEFAULTS["process_carrier_branches"] if carrier_patterns is None else carrier_patterns
+    owner, name = _resolve_owner_repo(repo, retries=retries, sleep=sleep)
+    raw_prs: list[dict] = []
+    warnings: list[str] = []
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    target = limit + 1
+
+    while len(raw_prs) < target:
+        batch = min(max(1, page_size), target - len(raw_prs))
+        cmd = [
+            "gh", "api", "graphql",
+            "-f", f"query={_CHURN_GRAPHQL}",
+            "-F", f"owner={owner}",
+            "-F", f"name={name}",
+            "-F", f"first={batch}",
+        ]
+        if cursor:
+            cmd += ["-F", f"after={cursor}"]
+        try:
+            payload = _run_gh_json(cmd, label="gh api graphql (churn)", retries=retries, sleep=sleep)
+        except _TransientGhError as e:
+            if raw_prs:
+                warnings.append(f"partial PR list after {len(raw_prs)} PR(s): {e}")
+                break
+            raise
+        if not isinstance(payload, dict):
+            break
+        data_obj = payload.get("data")
+        repo_obj = data_obj.get("repository") if isinstance(data_obj, dict) else None
+        pr_conn = repo_obj.get("pullRequests") if isinstance(repo_obj, dict) else None
+        if not isinstance(pr_conn, dict):
+            break
+        nodes = pr_conn.get("nodes") or ()
+        for node in nodes:
+            if isinstance(node, dict):
+                raw_prs.append(_normalize_graphql_pr(node))
+        page_info = pr_conn.get("pageInfo") if isinstance(pr_conn.get("pageInfo"), dict) else {}
+        if not page_info.get("hasNextPage"):
+            break
+        next_cursor = page_info.get("endCursor")
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    truncated = len(raw_prs) > limit
+    prs = raw_prs[:limit]
     ref = datetime.now(timezone.utc)
     cutoff_sec = window_days * 86400
     for pr in prs:
         if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
             continue
         head_ref = pr.get("headRefName") if isinstance(pr.get("headRefName"), str) else ""
-        if _is_carrier_branch(head_ref, carrier_patterns):
+        if _is_carrier_branch(head_ref, patterns):
             continue
         activity = _parse_ts(pr.get("closedAt") or pr.get("mergedAt") or pr.get("updatedAt") or pr.get("createdAt"))
         if activity is not None and (ref - activity).total_seconds() > cutoff_sec:
@@ -727,41 +940,68 @@ def fetch_churn(repo: str | None, limit: int = 100, *, carrier_patterns: list[st
         if repo:
             vcmd += ["--repo", _validate_repo(repo)]
         try:
-            vr = subprocess.run(vcmd, capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC)
-        except subprocess.TimeoutExpired:
-            raise Fail(f"gh pr view timed out for #{pr['number']}") from None
-        if vr.returncode != 0:
-            raise Fail(f"gh pr view failed for #{pr['number']}: {vr.stderr.strip()}")
-        detail = json.loads(vr.stdout)
+            detail = _run_gh_json(vcmd, label=f"gh pr view #{pr['number']}", retries=retries, sleep=sleep)
+        except _TransientGhError as e:
+            warnings.append(f"skipped detail for PR #{pr['number']}: {e}")
+            continue
         if isinstance(detail, dict):
             pr.update(detail)
-    return prs, truncated
+    return prs, truncated, warnings
 
 
-def run_churn(repo: str | None, cfg: dict, *, window_days: int = 60, limit: int = 100, cwd: str | Path | None = None) -> dict:
+def run_churn(
+    repo: str | None,
+    cfg: dict,
+    *,
+    window_days: int = 60,
+    limit: int = 100,
+    cwd: str | Path | None = None,
+    carrier_patterns: list[str] | tuple[str, ...] | None = None,
+    include_drafts: bool = False,
+    draft_labels: list[str] | tuple[str, ...] = (),
+) -> dict:
     if repo is None and cwd is None:
         try:
             cwd = repo_root(".")
         except Fail:
             cwd = None
-    carrier_patterns = cfg.get("process_carrier_branches", ("merge-train/*", "gh-readonly-queue/*"))
-    prs, truncated = fetch_churn(repo, limit=limit, carrier_patterns=carrier_patterns, window_days=window_days)
+    patterns = (
+        list(carrier_patterns)
+        if carrier_patterns is not None
+        else cfg.get("process_carrier_branches", DEFAULTS["process_carrier_branches"])
+    )
+    cfg_label = str(cfg.get("conflict_magnet_draft_label") or "").strip()
+    eff_draft_labels = tuple(draft_labels) if draft_labels else ((cfg_label,) if cfg_label else ())
+    eff_include_drafts = bool(include_drafts) or bool(cfg.get("conflict_magnet_include_drafts")) or bool(eff_draft_labels)
+    fetched = fetch_churn(repo, limit=limit, carrier_patterns=patterns, window_days=window_days)
+    prs, truncated = fetched[0], fetched[1]
+    warnings = list(fetched[2]) if len(fetched) > 2 else []
     return analyze_churn(
         prs,
-        carrier_patterns=carrier_patterns,
+        carrier_patterns=patterns,
         window_days=window_days,
+        include_drafts=eff_include_drafts,
+        draft_labels=eff_draft_labels,
         cwd=cwd,
         truncated=truncated,
+        warnings=warnings,
     )
 
 
 def render_churn(r: dict) -> str:
-    trunc = " (sample truncated)" if r.get("truncated") else ""
+    notes = []
+    if r.get("truncated"):
+        notes.append("sample truncated")
+    if r.get("partial"):
+        notes.append("partial")
+    suffix = f" ({', '.join(notes)})" if notes else ""
+    draft_count = r.get("open_draft_prs", 0)
+    draft_note = f", {draft_count} draft" if draft_count else ""
     out = [
-        f"process (churn, {r['window_days']}d window): checked {r['prs_checked']} PR(s){trunc}; "
+        f"process (churn, {r['window_days']}d window): checked {r['prs_checked']} PR(s){suffix}; "
         f"carriers {r['carrier_aborted']}/{r['carrier_total']} aborted ({round(r['carrier_abort_rate'] * 100)}%); "
         f"rapid aborts {len(r['rapid_aborts'])}; rebase bounces {len(r['rebase_bounces'])}; "
-        f"conflict magnets {len(r['conflict_magnets'])} (across {r['open_prs']} open PRs)"
+        f"conflict magnets {len(r['conflict_magnets'])} (across {r['open_prs']} open PRs{draft_note})"
     ]
     for a in r["rapid_aborts"]:
         out.append(f"  ! rapid abort #{safe_text(str(a['number']))} ({safe_text(a['head_ref'])}) in {a['duration_seconds']}s with 0 failed checks")
@@ -769,6 +1009,119 @@ def render_churn(r: dict) -> str:
         out.append(f"  ! rebase bounce #{safe_text(str(b['number']))} ({safe_text(b['basis'])}) {safe_text(b['commit'])}")
     for m in r["conflict_magnets"]:
         out.append(f"  ! conflict magnet {safe_text(m['path'])}: {m['open_prs']}/{r['open_prs']} open PRs ({round(m['share'] * 100)}%)")
+    for w in r.get("warnings") or ():
+        out.append(f"  ? warning: {safe_text(w)}")
+    if not r["flags"]:
+        out.append("  nothing flagged")
+    return "\n".join(out)
+
+
+def run_churn_org(
+    org: str,
+    cfg: dict,
+    *,
+    window_days: int = 60,
+    limit: int = 100,
+    carrier_patterns: list[str] | tuple[str, ...] | None = None,
+    include_drafts: bool = False,
+    draft_labels: list[str] | tuple[str, ...] = (),
+) -> dict:
+    validated_org = _validate_org(org)
+    data = _run_gh_json(
+        ["gh", "repo", "list", validated_org, "--limit", "501", "--json", "nameWithOwner,isArchived"],
+        label="gh repo list",
+    )
+    repos_raw = data if isinstance(data, list) else []
+    org_truncated = len(repos_raw) > 500
+    active = sorted(
+        (info for info in repos_raw[:500] if isinstance(info, dict) and not info.get("isArchived") and info.get("nameWithOwner")),
+        key=lambda x: str(x["nameWithOwner"]),
+    )
+    rows: list[dict] = []
+    flags: list[str] = []
+    warnings: list[str] = []
+    totals = {"prs": 0, "carrier_total": 0, "carrier_aborted": 0, "rapid": 0, "bounces": 0, "magnets": 0, "open": 0, "draft": 0}
+    any_truncated = org_truncated
+    for info in active:
+        full = str(info["nameWithOwner"])
+        try:
+            res = run_churn(
+                full,
+                cfg,
+                window_days=window_days,
+                limit=limit,
+                cwd=None,
+                carrier_patterns=carrier_patterns,
+                include_drafts=include_drafts,
+                draft_labels=draft_labels,
+            )
+        except _TransientGhError as e:
+            warnings.append(f"skipped {full}: {e}")
+            continue
+        rows.append({"repo": full, **res})
+        totals["prs"] += res["prs_checked"]
+        totals["carrier_total"] += res["carrier_total"]
+        totals["carrier_aborted"] += res["carrier_aborted"]
+        totals["rapid"] += len(res["rapid_aborts"])
+        totals["bounces"] += len(res["rebase_bounces"])
+        totals["magnets"] += len(res["conflict_magnets"])
+        totals["open"] += res["open_prs"]
+        totals["draft"] += res.get("open_draft_prs", 0)
+        any_truncated = any_truncated or bool(res.get("truncated"))
+        for w in res.get("warnings") or ():
+            warnings.append(f"{full}: {w}")
+        for f in res["flags"]:
+            flags.append(f"{full}: {f}")
+    rate = round(totals["carrier_aborted"] / totals["carrier_total"], 3) if totals["carrier_total"] else 0.0
+    return {
+        "org": validated_org,
+        "window_days": window_days,
+        "repos_checked": len(rows),
+        "prs_checked": totals["prs"],
+        "carrier_total": totals["carrier_total"],
+        "carrier_aborted": totals["carrier_aborted"],
+        "carrier_abort_rate": rate,
+        "rapid_aborts": totals["rapid"],
+        "rebase_bounces": totals["bounces"],
+        "conflict_magnets": totals["magnets"],
+        "open_prs": totals["open"],
+        "open_draft_prs": totals["draft"],
+        "truncated": any_truncated,
+        "partial": bool(warnings),
+        "warnings": warnings,
+        "repos": rows,
+        "flags": flags,
+    }
+
+
+def render_churn_org(r: dict) -> str:
+    notes = []
+    if r.get("truncated"):
+        notes.append("sample truncated")
+    if r.get("partial"):
+        notes.append("partial")
+    suffix = f" ({', '.join(notes)})" if notes else ""
+    draft_note = f", {r['open_draft_prs']} draft" if r.get("open_draft_prs") else ""
+    out = [
+        f"process (churn, org {safe_text(r['org'])}, {r['window_days']}d window): "
+        f"{r['repos_checked']} repo(s), {r['prs_checked']} PR(s){suffix}; "
+        f"carriers {r['carrier_aborted']}/{r['carrier_total']} aborted ({round(r['carrier_abort_rate'] * 100)}%); "
+        f"rapid aborts {r['rapid_aborts']}; rebase bounces {r['rebase_bounces']}; "
+        f"conflict magnets {r['conflict_magnets']} (across {r['open_prs']} open PRs{draft_note})"
+    ]
+    for row in r["repos"]:
+        if row["prs_checked"] or row["open_prs"] or row["flags"] or row.get("warnings"):
+            rd = f", {row['open_draft_prs']} draft" if row.get("open_draft_prs") else ""
+            out.append(
+                f"  {safe_text(row['repo'])}: {row['prs_checked']} PR(s), "
+                f"carriers {row['carrier_aborted']}/{row['carrier_total']}, "
+                f"bounces {len(row['rebase_bounces'])}, magnets {len(row['conflict_magnets'])} "
+                f"({row['open_prs']} open{rd})"
+            )
+    for f in r["flags"]:
+        out.append(f"  ! {safe_text(f)}")
+    for w in r.get("warnings") or ():
+        out.append(f"  ? warning: {safe_text(w)}")
     if not r["flags"]:
         out.append("  nothing flagged")
     return "\n".join(out)

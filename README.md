@@ -130,6 +130,8 @@ process: #482 changed 45 lines (code 15, test 0, config 8, other 22); 6 notes (c
 
 Needs the [GitHub CLI](https://cli.github.com/). Inline review comments are not counted. Wait times (`first_response_minutes`, `fix_to_look_minutes`, `ready_to_merge_minutes`, and `waiting_share`) are informational only and never raise flags; `first_response_minutes` measures from `createdAt` to the first non-empty comment or review summary (the author's included, like `notes`). Pass multiple PR numbers (`overbuilt process 480 481 482`) to print changed-line totals, median words per changed line, and wait medians/worst three; merge-train or roll-up PRs (head branch matching `process_carrier_branches`, or whose commits—when every commit carries an OID—all already appear in earlier or smaller PRs in the sample) are reported as `carrier` and excluded from batch sums and medians, with the skip count printed. Under `--json`, one PR returns a single object and multiple PRs return `{"prs": [...], "summary": {...}}`.
 
+`overbuilt process --churn` paginates GitHub GraphQL PR fetches in batches of 25 with bounded retries on transient `502`/`503`/`504`/truncated-JSON errors (preserving partial pages/warnings rather than aborting). Use `--carrier-branch <glob>` (repeatable) to override `process_carrier_branches`, `--include-drafts` / `--draft-label <label>` (repeatable) to include open draft queues in conflict-magnet detection, `--org <org>` to audit all active repos in an org, and `--config <path>` to load an explicit `.overbuilt.toml` outside a checkout.
+
 ```sh
 overbuilt words https://example.com/ ./dist/index.html
 ```
@@ -239,7 +241,9 @@ test_globs = ["tests/*", "*_test.*"] # replaces default test globs; see common.p
 ignore_globs = ["*.lock", "*.sha256", "*.sum", "generated/*"] # replaces default ignore globs (checksums, lockfiles, generated inventories)
 audit_allow_paths = ["tests/fixtures/*"] # repo-relative globs `audit` skips (e.g. planted-defect fixtures)
 gate_commands = []                       # optional explicit gate commands for `tests --orphans` (overrides workflow scan)
-process_carrier_branches = ["merge-train/*", "gh-readonly-queue/*"] # head branch globs treated as merge-train carriers
+process_carrier_branches = ["merge-train/*", "gh-readonly-queue/*", "steward/train/*", "train/*", "merge-queue/*"] # head branch globs treated as merge-train carriers
+conflict_magnet_include_drafts = false # include open draft PRs in `--churn` conflict-magnet detection
+conflict_magnet_draft_label = ""       # optional label restricting draft PRs included by `--churn`
 ```
 
 ## For your agents
