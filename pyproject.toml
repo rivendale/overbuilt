@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "overbuilt"
-version = "0.4.0"
+version = "0.5.0"
 description = "Find what a coding agent overbuilt: too many tests, tests that cannot fail, heavy process, and words a visitor did not need."
 readme = "README.md"
 license = { text = "MIT" }
