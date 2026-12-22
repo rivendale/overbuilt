@@ -2079,6 +2079,7 @@ class Tests(unittest.TestCase):
                     f'RUN MSG="use <<EOF here" true\nFROM node:20\nCOPY <<EOF /n\nhi\nEOF\n'
                     f'RUN X="a " cat <<EOF\nFROM fake\nEOF\n'
                     f"COPY <<EOF'' /p\nFROM fake2\nEOF\n"
+                    f"COPY <<\"O'Brien\" /q\nFROM fake3\nO'Brien\n"
                 ),
                 ".github/workflows/pr.yml": (
                     "on:\n  pull_request:\npermissions:\n  contents: read\nconcurrency:\n  group: pr\n"
@@ -2108,6 +2109,7 @@ class Tests(unittest.TestCase):
                 ".gemini/settings.json": "[" * 1500,
             },
         )
+        self.assertIsNone(audit_check._HEREDOC_TOK_RE.fullmatch("<<" + "A" * 64 + "."))
         ra = audit_check.run("main", DEFAULTS, d)
         by_kind: dict[str, list[dict]] = {}
         for f in ra["findings"]:

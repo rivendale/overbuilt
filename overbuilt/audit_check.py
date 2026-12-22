@@ -126,7 +126,8 @@ _DOCKER_FROM_RE = re.compile(
 )
 _WHOLE_VAR_RE = re.compile(r"\$(?:\w+|\{[^}]+\})")
 _HEREDOC_INST_RE = re.compile(r"^[ \t]*(?:ONBUILD[ \t]+)?(?:RUN|COPY|ADD)[ \t]+", re.I)
-_HEREDOC_TOK_RE = re.compile(r"^\d*<<-?((?:[A-Za-z0-9_-]+|\"[^\"]*\"|'[^']*')+)$")
+_HEREDOC_TOK_RE = re.compile(r"^\d*<<-?((?:[A-Za-z0-9_-]|\"[^\"]*\"|'[^']*')+)$")
+_STRIP_DELIM_QUOTES_RE = re.compile(r"""(["'])(.*?)\1""")
 _SCALAR_KEY_RE = re.compile(r"""^([ \t]*(?:-[ \t]+)?)(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))[ \t]*:(.*)$""")
 _FLOW_KEY_RE = re.compile(r"""(?:^|[{,])[ \t]*['"]?([A-Za-z0-9_-]+)['"]?[ \t]*:""")
 _BLOCK_SCALAR_VAL_RE = re.compile(r"""^[|>][+-]?\d*[+-]?$""")
@@ -603,7 +604,7 @@ def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: se
             for tok in _docker_words(logical)[1:]:
                 hm = _HEREDOC_TOK_RE.fullmatch(tok)
                 if hm:
-                    delim = hm.group(1).replace('"', "").replace("'", "")
+                    delim = _STRIP_DELIM_QUOTES_RE.sub(r"\2", hm.group(1))
                     if delim and delim in later:
                         heredoc_delims.append(delim)
         m = _DOCKER_FROM_RE.match(logical)
