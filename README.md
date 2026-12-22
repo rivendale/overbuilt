@@ -176,7 +176,7 @@ on **both** steps:
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: rivendale/overbuilt@ffb773a1d031acc84c9b8e916106612dbdb655f7 # v0.3.0 (ai-check-overbuilt)
+- uses: rivendale/overbuilt@3b22254f23b48b6fd9bb4f14b0d25926f398d96b # v0.4.0 (ai-check-overbuilt)
   continue-on-error: true
   timeout-minutes: 3
 ```
