@@ -120,6 +120,24 @@ class Tests(unittest.TestCase):
         })
         self.assertIn("git worktree list failed", rendered_left)
         self.assertIn("git worktree remove --force '/tmp/stale tree'", rendered_left)
+        from unittest import mock
+        stale_tmp = Path(tempfile.mkdtemp(prefix="overbuilt-left-"))
+        MADE.append(stale_tmp)
+        with mock.patch.object(break_check.tempfile, "mkdtemp", return_value=str(stale_tmp)), \
+             mock.patch.object(break_check, "repo_root", return_value=d), \
+             mock.patch.object(break_check, "added_lines", return_value={}), \
+             mock.patch.object(break_check, "_resolve_links", return_value=[]), \
+             mock.patch.object(break_check, "git", side_effect=["", "worktree /other\n"]), \
+             mock.patch.object(break_check, "Copy", return_value=mock.Mock()), \
+             mock.patch.object(break_check, "_run", return_value=("pass", "")), \
+             mock.patch.object(break_check.shutil, "rmtree"), \
+             mock.patch.object(break_check.subprocess, "run", return_value=mock.Mock(returncode=1)):
+            left_res = break_check.run("main", [sys.executable, "-c", "pass"], DEFAULTS, d)
+        self.assertTrue(left_res["left_behind"])
+        self.assertFalse(left_res["left_registered"])
+        self.assertIn("exited 1", left_res["cleanup_note"])
+        self.assertIn(": remove ", break_check.render(left_res))
+        self.assertNotIn("git worktree remove --force", break_check.render(left_res))
 
     def test_old_check_tells_tests_that_need_the_change_from_tests_that_pass_without_it(self):
         was = SHOP.replace("100", "50")

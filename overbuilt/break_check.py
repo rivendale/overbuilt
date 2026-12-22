@@ -385,6 +385,10 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
 
     tmp = Path(tempfile.mkdtemp(prefix="overbuilt-"))
     tree = tmp / "tree"
+    try:
+        canon_tree = str(tree.resolve())
+    except OSError:
+        canon_tree = str(tree)
     mounted: list[tuple[Copy, Path]] = []
     results = []
     fail_exc: Fail | None = None
@@ -442,26 +446,42 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
                                    env=clean_env()).returncode
         shutil.rmtree(tmp, ignore_errors=True)
     left_behind = ""
+    left_registered = False
     cleanup_note = ""
-    if worktree_added:
-        try:
-            listed = git(["worktree", "list", "--porcelain"], cwd)
-            if str(tree) in listed:
-                left_behind = str(tree)
-                if rm_rc != 0:
-                    cleanup_note = f"git worktree remove exited {rm_rc}"
-        except Fail:
+    dir_left = tree.exists() or tmp.exists()
+    targets = {str(tree), canon_tree}
+    try:
+        listed = git(["worktree", "list", "--porcelain"], cwd)
+        listed_paths = {ln[9:] for ln in listed.splitlines() if ln.startswith("worktree ")}
+        if targets & listed_paths:
             left_behind = str(tree)
+            left_registered = True
+            cleanup_note = f"git worktree remove exited {rm_rc}" if rm_rc != 0 else ""
+        elif dir_left or rm_rc != 0:
+            left_behind = str(tree)
+            left_registered = False
+            cleanup_note = f"git worktree remove exited {rm_rc}" if rm_rc != 0 else "temporary directory still exists"
+    except Fail:
+        if worktree_added or dir_left:
+            left_behind = str(tree)
+            left_registered = True
             cleanup_note = "git worktree list failed; verify removal"
     if fail_exc is not None:
         if left_behind:
-            note = f" ({cleanup_note})" if cleanup_note else ""
-            raise Fail(f"{fail_exc}; temporary worktree cleanup needs attention{note}: git worktree remove --force {shlex.quote(safe_text(left_behind))}") from None
+            raise Fail(f"{fail_exc}; {_cleanup_msg(left_behind, left_registered, cleanup_note)}") from None
         raise fail_exc
     count = lambda o: sum(r["outcome"] == o for r in results)
     return {"candidates": len(candidates), "results": results, "noticed": count("noticed"),
             "unnoticed": count("unnoticed"), "timeout": count("timeout"), "unclear": count("unclear"),
-            "left_behind": left_behind, "cleanup_note": cleanup_note}
+            "left_behind": left_behind, "left_registered": left_registered, "cleanup_note": cleanup_note}
+
+
+def _cleanup_msg(path: str, registered: bool, note: str) -> str:
+    n = f" ({safe_text(note)})" if note else ""
+    qpath = shlex.quote(safe_text(path))
+    if registered:
+        return f"a temporary worktree could not be removed{n}: git worktree remove --force {qpath}"
+    return f"a temporary directory could not be removed{n}: remove {qpath}"
 
 
 def render(r: dict) -> str:
@@ -478,6 +498,5 @@ def render(r: dict) -> str:
             if x["tests_said"]:
                 out.append(f"              tests said: {safe_text(x['tests_said'])}")
     if r["left_behind"]:
-        note = f" ({safe_text(r['cleanup_note'])})" if r.get("cleanup_note") else ""
-        out.append(f"  a temporary worktree could not be removed{note}: git worktree remove --force {shlex.quote(safe_text(r['left_behind']))}")
+        out.append("  " + _cleanup_msg(r["left_behind"], bool(r.get("left_registered", True)), r.get("cleanup_note", "")))
     return "\n".join(out)
