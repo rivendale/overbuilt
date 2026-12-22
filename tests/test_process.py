@@ -215,6 +215,18 @@ class TestsProcess(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(g), "merge", "--no-ff", "-m", "merge pr", clean_merge_sha], check=True, stdout=subprocess.DEVNULL)
         self.assertTrue(process_check._is_zero_net_diff(feat_sha, clean_merge_sha, g))
         self.assertFalse(process_check._is_zero_net_diff(feat_sha, dirty_merge_sha, g))
+        # A -> B -> M: explicit before_sha=A catches new feature commit B; B or "" matches M; invalid before_sha -> None.
+        subprocess.run(["git", "-C", str(g), "checkout", "-q", "-B", "abm", feat_sha], check=True)
+        (g / "b.txt").write_text("new feature B\n")
+        subprocess.run(["git", "-C", str(g), "add", "-A"], check=True)
+        commit(g, "feature B")
+        b_sha = subprocess.check_output(["git", "-C", str(g), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(g), "merge", "--no-ff", "-m", "Merge branch 'main'", "main"], check=True, stdout=subprocess.DEVNULL)
+        m_sha = subprocess.check_output(["git", "-C", str(g), "rev-parse", "HEAD"], text=True).strip()
+        self.assertFalse(process_check._is_zero_net_diff(feat_sha, m_sha, g))
+        self.assertTrue(process_check._is_zero_net_diff(b_sha, m_sha, g))
+        self.assertTrue(process_check._is_zero_net_diff("", m_sha, g))
+        self.assertIsNone(process_check._is_zero_net_diff("not-a-sha", m_sha, g))
 
         # Historical 2025 bounce on recently merged PR is excluded; 125/501 (<25%) does not trigger; open carrier excluded.
         old_bounce = {

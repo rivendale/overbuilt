@@ -12,16 +12,51 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAPPER_CMDS = frozenset({"env", "exec", "time", "npx", "pnpx", "bunx"})
 _CARGO_FILTER_FLAGS = frozenset({"-p", "--package", "--test", "--bin", "--example", "--lib", "--doc"})
 _VITEST_FILTER_FLAGS = frozenset({"--changed", "--related", "-t", "--testNamePattern"})
-_PYTEST_FILTER_FLAGS = frozenset({"-k", "-m", "--lf", "--last-failed"})
-_GO_FILTER_FLAGS = frozenset({"-run", "-short"})
+_PYTEST_FILTER_FLAGS = frozenset({"-k", "-m", "--lf", "--last-failed", "--ignore", "--ignore-glob"})
+_GO_FILTER_FLAGS = frozenset({"-run", "-short", "-skip", "--run", "--short", "--skip"})
 _UNITTEST_FILTER_FLAGS = frozenset({"-p", "--pattern", "-k"})
 _YAML_BLOCK_HEADER_RE = re.compile(r"^([|>])([+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$")
+
+
 def _strip_yaml_quotes(rest: str) -> str:
-    if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"'):
-        inner = rest[1:-1]
-        if rest[0] == "'":
-            return inner.replace("''", "'")
-        return inner.replace('\\"', '"').replace("\\\\", "\\")
+    if not rest or rest[0] not in ("'", '"'):
+        return rest
+    quote = rest[0]
+    i = 1
+    n = len(rest)
+    out: list[str] = []
+    while i < n:
+        ch = rest[i]
+        if quote == "'":
+            if ch == "'":
+                if i + 1 < n and rest[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                tail = rest[i + 1:]
+                if not tail or re.match(r"^[ \t]+#", tail):
+                    return "".join(out)
+                return rest
+            out.append(ch)
+            i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                nxt = rest[i + 1]
+                if nxt == "n":
+                    out.append("\n")
+                elif nxt in ('"', "\\"):
+                    out.append(nxt)
+                else:
+                    out.append("\\" + nxt)
+                i += 2
+                continue
+            if ch == '"':
+                tail = rest[i + 1:]
+                if not tail or re.match(r"^[ \t]+#", tail):
+                    return "".join(out)
+                return rest
+            out.append(ch)
+            i += 1
     return rest
 
 
@@ -219,17 +254,17 @@ def _unfiltered_runners(command_text: str) -> dict[str, str]:
             dd_idx = args.index("--") if "--" in args else None
             after_dd = [a for a in args[dd_idx + 1:] if a and not a.startswith("-")] if dd_idx is not None else []
             before_dd = args[:dd_idx] if dd_idx is not None else args
-            if not _has_flag(before_dd, _CARGO_FILTER_FLAGS) and not after_dd and not _has_positional(before_dd, frozenset({"--features", "--target", "--manifest-path", "--profile", "-j", "--jobs"})):
+            if not _has_flag(before_dd, _CARGO_FILTER_FLAGS, attached_short=("-p",)) and not after_dd and not _has_positional(before_dd, frozenset({"--features", "--target", "--manifest-path", "--profile", "-j", "--jobs"})):
                 found.setdefault("cargo_test", "cargo test")
         elif cmd == "vitest" and rest and rest[0] == "run":
             args = rest[1:]
-            if not _has_flag(args, _VITEST_FILTER_FLAGS) and not _has_positional(args, frozenset({"-c", "--config", "--root", "--mode", "--reporter", "--environment", "--pool"})):
+            if not _has_flag(args, _VITEST_FILTER_FLAGS, attached_short=("-t",)) and not _has_positional(args, frozenset({"-c", "--config", "--root", "--mode", "--reporter", "--environment", "--pool"})):
                 found.setdefault("vitest_run", "vitest run")
         elif cmd == "pytest" or (cmd in ("python", "python3") and len(rest) >= 2 and rest[0] == "-m" and rest[1] == "pytest"):
             args = rest if cmd == "pytest" else rest[2:]
             if "--version" in args or "--collect-only" in args or "--co" in args:
                 continue
-            if not _has_flag(args, _PYTEST_FILTER_FLAGS, attached_short=("-k", "-m")) and not _has_positional(args, frozenset({"-c", "-o", "--rootdir", "--confcutdir", "--ignore", "--tb", "--maxfail", "--junitxml"})):
+            if not _has_flag(args, _PYTEST_FILTER_FLAGS, attached_short=("-k", "-m")) and not _has_positional(args, frozenset({"-c", "-o", "--rootdir", "--confcutdir", "--tb", "--maxfail", "--junitxml"})):
                 found.setdefault("pytest", "pytest")
         elif cmd == "go" and rest and rest[0] == "test":
             args = rest[1:]
@@ -237,7 +272,7 @@ def _unfiltered_runners(command_text: str) -> dict[str, str]:
                 found.setdefault("go_test", "go test ./...")
         elif cmd in ("python", "python3") and len(rest) >= 3 and rest[0] == "-m" and rest[1] == "unittest" and rest[2] == "discover":
             args = rest[3:]
-            if not _has_flag(args, _UNITTEST_FILTER_FLAGS):
+            if not _has_flag(args, _UNITTEST_FILTER_FLAGS, attached_short=("-p", "-k")):
                 found.setdefault("unittest_discover", "python -m unittest discover")
         elif cmd in ("npm", "pnpm", "yarn"):
             sub = rest[1:] if rest and rest[0] == "run" else rest
@@ -264,15 +299,20 @@ def _extract_prepush_text(rel: str, text: str) -> str:
     if rel == "Makefile":
         out: list[str] = []
         in_target = False
+        prev_continued = False
         for line in text.splitlines():
             if re.match(r"^(?:pre-?push)[ \t]*:", line):
                 in_target = True
+                prev_continued = False
                 continue
             if in_target:
-                if line.startswith("\t"):
-                    out.append(line.strip().lstrip("@-+"))
+                if line.startswith("\t") or prev_continued:
+                    stripped = line.strip()
+                    out.append(stripped if prev_continued else stripped.lstrip("@-+"))
+                    prev_continued = stripped.endswith("\\")
                 elif line.strip():
                     in_target = False
+                    prev_continued = False
         return "\n".join(out)
     return ""
 

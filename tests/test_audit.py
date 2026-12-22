@@ -405,13 +405,20 @@ class TestsAudit(unittest.TestCase):
                 ".githooks/pre-push": (
                     "#!/bin/sh\n"
                     "cargo test test_foo\n"
+                    "cargo test -pfoo\n"
                     "cargo test \\\n  -p pkg\n"
                     "vitest run --changed\n"
+                    "vitest run -tsmoke\n"
                     "vitest run auth\n"
                     "pytest tests\n"
                     "pytest tests/unit/test_a.py\n"
+                    "pytest --ignore tests/unit\n"
+                    "pytest --version\n"
                     "go test -run TestX ./...\n"
                     "go test -run=TestX ./...\n"
+                    "go test --run=TestX ./...\n"
+                    "go test -skip TestSlow ./...\n"
+                    "python3 -m unittest discover -kfoo\n"
                     "pytest -ksmoke\n"
                     "pytest 2>&1 tests/unit\n"
                     "pytest --collect-only\n"
@@ -439,6 +446,7 @@ class TestsAudit(unittest.TestCase):
                     "          vitest run\n"
                     "          pytest\n"
                     "          go test ./...\n"
+                    "          python3 -m unittest discover\n"
                     "          npm test\n"
                     "      - run: >\n"
                     "          pytest\n"
@@ -461,7 +469,7 @@ class TestsAudit(unittest.TestCase):
                     "pytest -k one && pytest\n"
                     f"API_KEY={fake_api} npm test\n"
                 ),
-                "Makefile": "pre-push:\n\t@vitest run\n",
+                "Makefile": "pre-push:\n\t@vitest run\n\tpytest \\\n\t-q\n",
                 ".github/workflows/ci.yml": (
                     "on: pull_request\n"
                     "permissions:\n  contents: read\n"
@@ -475,10 +483,10 @@ class TestsAudit(unittest.TestCase):
                     '      - run: pip install -e ".[dev]"\n'
                     '      - run: echo "ok"\n'
                     "      - run: pytest\n"
+                    '      - run: "npm test" # CI\n'
                     "      - run: | # comment\n"
                     "          cargo test\n"
                     "          vitest run\n"
-                    "          npm test\n"
                 ),
             },
         )
@@ -486,6 +494,11 @@ class TestsAudit(unittest.TestCase):
         edge_hits = [f for f in r_edge["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"]
         self.assertEqual(len(edge_hits), 4, r_edge["findings"])
         self.assertNotIn("supersecret", json.dumps(edge_hits))
+        from overbuilt import audit_hooks
+        self.assertEqual(
+            audit_hooks._unfiltered_runners(audit_hooks._extract_prepush_text("Makefile", "pre-push:\n\tpytest \\\n\t-q\n")),
+            {"pytest": "pytest"},
+        )
         r_allow = audit_check.run("main", dict(DEFAULTS, audit_allow_paths=[".githooks/pre-push"]), dup)
         self.assertEqual([f for f in r_allow["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"], [])
 

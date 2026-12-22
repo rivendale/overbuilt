@@ -531,12 +531,14 @@ def _patch_id(diff_text: str, cwd: str | Path) -> str | None:
 def _is_zero_net_diff(before_sha: str, after_sha: str, cwd: str | Path | None) -> bool | None:
     if not cwd or not _SHA40_RE.fullmatch(after_sha):
         return None
+    if before_sha and not _SHA40_RE.fullmatch(before_sha):
+        return None
     try:
         parents = git(["rev-list", "--parents", "-n", "1", after_sha], cwd).strip().split()
         if len(parents) != 3:
             return None
         _, p1, p2 = parents
-        base_feature = p1 if _SHA40_RE.fullmatch(p1) else before_sha
+        base_feature = before_sha if before_sha else p1
         if not _SHA40_RE.fullmatch(base_feature):
             return None
         mb = git(["merge-base", base_feature, p2], cwd).strip()
@@ -642,8 +644,7 @@ def analyze_churn(
                 ]
                 if between_feature:
                     continue
-                prev_oid = commits[idx - 1][1] if idx > 0 else ""
-                net = _is_zero_net_diff(prev_oid, oid, cwd)
+                net = _is_zero_net_diff("", oid, cwd)
                 if net is False:
                     continue
                 rebase_bounces.append({
