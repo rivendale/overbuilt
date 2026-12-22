@@ -7,19 +7,25 @@ Standard library only. Never echoes matched secret values.
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import re
-import socket
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
 from . import audit_check
-from .common import Fail, safe_text
+from .common import (
+    MAX_BODY_BYTES as _MAX_BODY_BYTES,
+    MAX_REDIRECTS as _MAX_REDIRECTS,
+    Fail,
+    SafeRedirectHandler as _SafeRedirectHandler,
+    is_public_ip as _is_public_ip,
+    open_url as _open_url,
+    origin_tuple as _origin_tuple,
+    safe_text,
+    validate_url as _validate_url,
+)
 
-_MAX_BODY_BYTES = 2_000_000
-_MAX_REDIRECTS = 5
 _SKIP_CONTAINERS = frozenset({"svg", "math", "template", "noscript"})
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
 _HIDDEN_STYLE_RE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important)?\s*(?:;|$)", re.I)
@@ -45,86 +51,6 @@ def _redact_all(text: str) -> str:
     for _, rx in _SECRET_PATTERNS:
         out = rx.sub("<redacted>", out)
     return out
-
-
-def _origin_tuple(url: str) -> tuple[str, str, int] | None:
-    try:
-        p = urllib.parse.urlparse(url)
-    except ValueError:
-        return None
-    scheme = p.scheme.lower()
-    if scheme not in ("http", "https") or not p.hostname:
-        return None
-    try:
-        port = p.port or (443 if scheme == "https" else 80)
-    except ValueError:
-        return None
-    return (scheme, p.hostname.lower(), port)
-
-
-def _is_public_ip(raw_ip: str) -> bool:
-    addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return addr.is_global
-
-
-def _validate_url(url: str, *, allow_origin: tuple[str, str, int] | None = None) -> str:
-    try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError as e:
-        raise ValueError(f"malformed URL: {e}") from None
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(f"unsupported or incomplete URL scheme ({scheme or 'none'})")
-    origin = _origin_tuple(url)
-    if origin is None:
-        raise ValueError("malformed URL origin")
-    if allow_origin is not None and origin == allow_origin:
-        return url
-    host = parsed.hostname
-    try:
-        ipaddress.ip_address(host.split("%", 1)[0])
-        is_literal = True
-    except ValueError:
-        is_literal = False
-    if is_literal:
-        if not _is_public_ip(host):
-            raise ValueError(f"refused non-public IP address: {host}")
-        return url
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except OSError as e:
-        raise ValueError(f"could not resolve host {host}: {e}") from None
-    if not infos:
-        raise ValueError(f"host did not resolve: {host}")
-    for info in infos:
-        sockaddr = info[4]
-        ip = sockaddr[0]
-        if not _is_public_ip(ip):
-            raise ValueError(f"refused host resolving to non-public IP: {host}")
-    return url
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def __init__(self, *, allow_origin: tuple[str, str, int] | None = None, max_redirects: int = _MAX_REDIRECTS) -> None:
-        super().__init__()
-        self._allow_origin = allow_origin
-        self._max_redirects = max_redirects
-        self._count = 0
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
-        self._count += 1
-        if self._count > self._max_redirects:
-            raise ValueError(f"too many redirects (>{self._max_redirects})")
-        _validate_url(newurl, allow_origin=self._allow_origin)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def _open_url(req: urllib.request.Request, *, timeout: int, allow_origin: tuple[str, str, int] | None = None):
-    _validate_url(req.full_url, allow_origin=allow_origin)
-    opener = urllib.request.build_opener(_SafeRedirectHandler(allow_origin=allow_origin))
-    return opener.open(req, timeout=timeout)
 
 
 def _normalize_headers(headers) -> dict[str, list[str]]:

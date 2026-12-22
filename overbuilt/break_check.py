@@ -354,6 +354,8 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
         seed: int = 0, package_dir: str | None = None, links: list[str] | None = None) -> dict:
     if not cmd:
         raise Fail("give the test command after --, for example: overbuilt break -- pytest -q")
+    if samples is not None and samples <= 0:
+        raise Fail("--samples must be a positive whole number")
     pkg = _resolve_package_dir(package_dir, cfg)
     pkg_prefix = pkg.as_posix() + "/" if pkg is not None else ""
     root = repo_root(cwd)
@@ -375,7 +377,8 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             if n not in prose and (m := flip(t, p)):
                 candidates.append((p, n, t, m))
     random.Random(seed).shuffle(candidates)
-    picked = candidates[: samples or int(cfg["break_samples"])]
+    limit = samples if samples is not None else int(cfg["break_samples"])
+    picked = candidates[:limit]
     timeout = int(cfg["break_timeout"])
     codes = list(cfg.get("break_fail_codes") or [])
 
@@ -383,6 +386,7 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
     tree = tmp / "tree"
     mounted: list[tuple[Copy, Path]] = []
     results = []
+    fail_exc: Fail | None = None
     try:
         git([*NO_HOOKS, "worktree", "add", "--detach", str(tree), "HEAD"], cwd)
         copy = Copy(tree)
@@ -425,13 +429,22 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
                     if r["outcome"] == "noticed":
                         r["outcome"] = "unclear"
                         r["tests_said"] = "the unchanged code no longer passed afterwards: " + said
+    except Fail as e:
+        fail_exc = e
     finally:
         _unmount_links(mounted)
         subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=cwd, capture_output=True,
                        env=clean_env())
         shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        left = str(tree) in git(["worktree", "list", "--porcelain"], cwd)
+    except Fail:
+        left = False
+    if fail_exc is not None:
+        if left:
+            raise Fail(f"{fail_exc}; temporary worktree left behind: git worktree remove --force {safe_text(str(tree))}") from None
+        raise fail_exc
     count = lambda o: sum(r["outcome"] == o for r in results)
-    left = str(tree) in git(["worktree", "list", "--porcelain"], cwd)
     return {"candidates": len(candidates), "results": results, "noticed": count("noticed"),
             "unnoticed": count("unnoticed"), "timeout": count("timeout"), "unclear": count("unclear"),
             "left_behind": str(tree) if left else ""}

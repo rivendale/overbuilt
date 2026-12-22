@@ -24,12 +24,16 @@ Every test an agent writes belongs in one of three buckets:
 
 Run a periodic **delete-only pass** to prune stale or overlapping tests, and once a quarter run every test outside the normal gates to delete or wire in orphaned tests.
 
+For domain math (conservation, monotonicity, rounding, immutability, and `NaN`/`Infinity` guards), prefer a compact **deterministic property-based test** (`derandomize=True` in Hypothesis, or a ~10-line seeded PRNG in TypeScript with zero new dependencies) over dozens of padded example tests.
+
 ## 4. Real-use read (once a week, as a signed-in user)
 Green unit suites only check what their builder thought of. Catch what nobody thought of:
 1. Once a week—and after any change to an API, gateway, or response shape—sign in on a test account and inspect the real replies your main screens render.
 2. Record keys, counts, and label text only (never private values).
 3. Compare three layers: **what the server sends**, **what reaches the browser**, and **what the screen shows**. Any unexplained gap is a finding.
 4. Sign out and delete the test session afterwards.
+
+Keep demo/prospect views on an isolated static zero-DB sandbox (`noindex, nofollow`, deterministic fictional JSON) rather than adding `/test` routes on authenticated production origins.
 
 ## 5. Sort accepted review findings by cause
 Every two weeks, group accepted review findings by **root cause**, not by file:
@@ -66,6 +70,7 @@ When preparing a repository for coding agents, separate Day-1 high-leverage defa
   - Agent-aware hygiene: use clean clone paths (e.g. `git clone --reference`) or explicit project directories rather than polluting primary `.git/worktrees/`, keep temp/log output inside the allowed project/scratch root, and follow `FIELD-NOTES.md` §9 for direct local binaries (no `npx`).
   - Continuous CI & supply-chain control: PR workflow `concurrency` groups (`cancel-in-progress: true` for checks, `false` for Pages deploys), job-level `timeout-minutes`, least-privilege `permissions`, pinned MCP server declarations (`overbuilt audit`), `paths-ignore` on heavy browser suites, planted-defect tests on critical gates, and diff-scoped local checks (`FIELD-NOTES.md` §9).
   - Model tiering by bugs-per-dollar and wall-clock time: run everyday builds and visual iteration on fast mid-tier models; reserve max-effort frontier models for plan lock, repeated failures, and cold diff review (`FIELD-NOTES.md` §9).
+  - Reviewable agent PRs & compact UI baselines: require a 3–5 bullet `## Key Design Decisions` section in `.github/PULL_REQUEST_TEMPLATE.md` so reviewers audit trade-offs rather than raw diffs; keep a compact root `DESIGN.md` (≤120 lines of shipped tokens) and nail one marquee UI slice end-to-end before scaling horizontally.
 - **Add only after measured friction (or when the domain calls for it):** custom MCP servers (prefer a small `--json` CLI script for single-repo work), heavy workflow scaffolding, staged multi-pass artifact gates (e.g., unanimated 3D orbit checks before animation/VFX), dev-only micro-authoring tools (e.g., guarded behind Vite's `import.meta.env.DEV`), redacted `0o600` guard-hook decision traces (`O_APPEND | O_NOFOLLOW` on create), and sprawling browser E2E suites (focus E2E on multi-step stateful flows such as auth, checkout, or multiplayer host migration). For subjective visual or UX evaluations, pair two independent model families on a blunt anchored rubric so neither grades its own output. If scaffolding generates more PRs than the product it serves, trim it back.
 
 ## 10. Pre-ship reality check

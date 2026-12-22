@@ -14,7 +14,13 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-from .common import Fail, safe_text
+from .common import (
+    MAX_BODY_BYTES as _MAX_BODY_BYTES,
+    Fail,
+    open_url as _open_url,
+    redact_url_userinfo,
+    safe_text,
+)
 
 KINDS = {
     "reassurance nobody asked for": [
@@ -395,13 +401,19 @@ def read(target: str, local_only: bool = False, root: str | Path = ".") -> str:
             return p.read_text(errors="replace")
         except OSError as e:
             raise Fail(f"could not read {target}: {e}") from None
-    if re.match(r"https?://", target):
+    if re.match(r"^https?://", target, re.I):
+        safe_target = redact_url_userinfo(target)
         try:
             req = urllib.request.Request(target, headers={"User-Agent": "overbuilt-words-check"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                body, charset = r.read(), r.headers.get_content_charset() or "utf-8"
+            with _open_url(req, timeout=20, allow_origin=None) as r:
+                body = r.read(_MAX_BODY_BYTES + 1)
+                if len(body) > _MAX_BODY_BYTES:
+                    raise Fail(f"response body exceeds {_MAX_BODY_BYTES} bytes: {safe_target}")
+                charset = r.headers.get_content_charset() or "utf-8"
+        except Fail:
+            raise
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise Fail(f"could not fetch {target}: {e}") from None
+            raise Fail(redact_url_userinfo(f"could not fetch {target}: {e}")) from None
         try:
             return body.decode(charset, "replace")
         except LookupError:  # a charset name Python does not know

@@ -266,7 +266,12 @@ def _matches_path_arg(rel: str, arg: str) -> bool:
     return bool(_glob_re(n).match(rel)) if any(c in n for c in "*?[") else (rel == n or rel.startswith(n + "/"))
 
 
-def _is_collectable_test(rel: str, cfg: dict, cargo_target_set: set[str]) -> bool:
+def _is_collectable_test(
+    rel: str,
+    cfg: dict,
+    cargo_target_set: set[str],
+    direct_targets: frozenset[str] = frozenset(),
+) -> bool:
     if kind(rel, cfg) != "test":
         return False
     base = rel.rsplit("/", 1)[-1]
@@ -274,7 +279,7 @@ def _is_collectable_test(rel: str, cfg: dict, cargo_target_set: set[str]) -> boo
         return False
     if any(fnmatch.fnmatch(rel, g) for g in cfg["ignore_globs"] + cfg["config_globs"]):
         return False
-    if rel in cargo_target_set or _TEST_FILE_RE.match(base):
+    if rel in cargo_target_set or rel in direct_targets or _TEST_FILE_RE.match(base):
         return True
     if "/__tests__/" in f"/{rel}" and rel.endswith(_JS_EXT):
         return True
@@ -503,14 +508,37 @@ def _collect_gates(root: Path, cfg: dict, tracked: list[str], gate_script: str |
     return sources, expanded, notes
 
 
+def _direct_gate_paths(entries: list[tuple[str, str, bool]], tracked_set: set[str]) -> frozenset[str]:
+    direct: set[str] = set()
+    for wd, cmd, _ in entries:
+        toks = _tokenize(cmd)
+        if not toks or toks[0] == "overbuilt" or (toks[0] in ("python", "python3", "py") and toks[1:3] == ["-m", "overbuilt"]):
+            continue
+        if (nh := _join_wd(wd, toks[0])) in tracked_set:
+            direct.add(nh)
+            continue
+        hb = toks[0].rsplit("/", 1)[-1]
+        if hb in ("python", "python3", "node", "bash", "sh", "zsh", "ruby", "tsx", "deno", "bun"):
+            for a in toks[1:]:
+                if a in ("-m", "-c", "-e"):
+                    break
+                if not a.startswith("-"):
+                    if (cand := _join_wd(wd, a)) in tracked_set:
+                        direct.add(cand)
+                    break
+    return frozenset(direct)
+
+
 def run(cfg: dict, cwd: str | Path = ".", gate_script: str | None = None) -> dict:
     root = repo_root(cwd)
     tracked = [p for p in git_bytes(["ls-files", "-z"], root).decode("utf-8", "surrogateescape").split("\0") if p]
+    tracked_set = set(tracked)
     cmeta = _load_cargo_meta(root, tracked)
     target_set = set(cmeta["targets"].values())
-    test_files = sorted(p for p in tracked if _is_collectable_test(p, cfg, target_set))
-    test_set = set(test_files)
     sources, entries, notes = _collect_gates(root, cfg, tracked, gate_script)
+    direct_targets = _direct_gate_paths(entries, tracked_set)
+    test_files = sorted(p for p in tracked if _is_collectable_test(p, cfg, target_set, direct_targets))
+    test_set = set(test_files)
     commands = [f"(cd {w} && {c})" if w else c for w, c, _ in entries]
     undetermined = list(notes)
 

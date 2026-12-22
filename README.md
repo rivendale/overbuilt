@@ -81,8 +81,7 @@ which is necessary, not sufficient: `overbuilt break` is the check that answers 
 broken behaviour. When the old-code run fails before any test body executes (a missing import, collection
 error, or compile error), `old` reports `depends-on-change` instead of `noticed` and prints a matching
 failure line (or the last output line when a runner is unrecognised) so you can tell the difference.
-`depends-on-change` is always **flagged** (never quiet, and exits `1` under `--strict`): the classifier
-labels the likely cause rather than clearing a run, and `overbuilt break` is still what tests behaviour. `{tests}` becomes the
+`depends-on-change` detection is **best-effort** (for example, a bare `ModuleNotFoundError` at exit 1 may still read as `noticed`), and it is always **flagged** (never quiet, and exits `1` under `--strict`): the classifier labels the likely cause rather than clearing a run, and `overbuilt break` is still what tests behaviour. `{tests}` becomes the
 changed test files; leave it out and the whole command runs as written. The command is run twice in all: first on
 the change itself, where it has to pass, then on the old code, each within `break_timeout`. It skips,
 saying why, when the change touches no test file or no code file.
@@ -168,7 +167,7 @@ on **both** steps:
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: rivendale/overbuilt@b498d96b786c0ee97e7fc1cb32d30588f1d61be8 # v0.2.0 (ai-check-overbuilt)
+- uses: rivendale/overbuilt@ffb773a1d031acc84c9b8e916106612dbdb655f7 # v0.3.0 (ai-check-overbuilt)
   continue-on-error: true
   timeout-minutes: 3
 ```
@@ -255,7 +254,7 @@ and [FIELD-NOTES.md](FIELD-NOTES.md) records multi-repo measurements, structural
   tracked link leads out of the repository.
 - `process` sees only the comments and review summaries on the pull request, and counts the author's too. Wait times measure from `createdAt` (or earliest commit if absent) to `mergedAt` and treat intervals ending in a post-open commit as active work and all other intervals as waiting; unmerged pull requests omit `ready_to_merge_minutes` and open-ended trailing fix waits.
 - `words` is pattern rules in English. A sentence it flags may be the reason your site exists; you decide.
-  It fetches whatever address you give it, and `--judge` hands the page's text to your model: use a model
+  URL fetches refuse non-public IPs (including redirects) and responses over 2 MB—pass a local file path for localhost or local builds—and `--judge` hands the page's text to your model: use a model
   command without tools for pages you do not control. HTML extraction uses Python's `html.parser`
   (unclosed skipped/raw-text blocks, non-empty `<math>`, declarative shadow `<template shadowrootmode>`,
   `<plaintext>`, double-escaped script `<!--`, and `<svg>` containing anything outside a fixed

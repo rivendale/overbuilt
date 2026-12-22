@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import math
 import os
 import re
+import socket
 import subprocess
 import tomllib
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 DEFAULTS = {
@@ -65,6 +69,95 @@ def safe_text(text: str) -> str:
         return f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}"
 
     return _CTRL.sub(repl, text).replace("##[", "##\\[")
+
+
+MAX_BODY_BYTES = 2_000_000
+MAX_REDIRECTS = 5
+_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#\s]+)@")
+
+
+def redact_url_userinfo(text: str) -> str:
+    """Replace userinfo credentials inside URLs before they enter logs or errors."""
+    return _URL_USERINFO_RE.sub(r"\1<redacted>@", text)
+
+
+def origin_tuple(url: str) -> tuple[str, str, int] | None:
+    try:
+        p = urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+    scheme = p.scheme.lower()
+    if scheme not in ("http", "https") or not p.hostname:
+        return None
+    try:
+        port = p.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
+    return (scheme, p.hostname.lower(), port)
+
+
+def is_public_ip(raw_ip: str) -> bool:
+    addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_global
+
+
+def validate_url(url: str, *, allow_origin: tuple[str, str, int] | None = None) -> str:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError as e:
+        raise ValueError(f"malformed URL: {e}") from None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"unsupported or incomplete URL scheme ({scheme or 'none'})")
+    origin = origin_tuple(url)
+    if origin is None:
+        raise ValueError("malformed URL origin")
+    if allow_origin is not None and origin == allow_origin:
+        return url
+    host = parsed.hostname
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+        is_literal = True
+    except ValueError:
+        is_literal = False
+    if is_literal:
+        if not is_public_ip(host):
+            raise ValueError(f"refused non-public IP address: {host}")
+        return url
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise ValueError(f"could not resolve host {host}: {e}") from None
+    if not infos:
+        raise ValueError(f"host did not resolve: {host}")
+    for info in infos:
+        ip = info[4][0]
+        if not is_public_ip(ip):
+            raise ValueError(f"refused host resolving to non-public IP: {host}")
+    return url
+
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, *, allow_origin: tuple[str, str, int] | None = None, max_redirects: int = MAX_REDIRECTS) -> None:
+        super().__init__()
+        self._allow_origin = allow_origin
+        self._max_redirects = max_redirects
+        self._count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        self._count += 1
+        if self._count > self._max_redirects:
+            raise ValueError(f"too many redirects (>{self._max_redirects})")
+        validate_url(newurl, allow_origin=self._allow_origin)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_url(req: urllib.request.Request, *, timeout: int, allow_origin: tuple[str, str, int] | None = None):
+    validate_url(req.full_url, allow_origin=allow_origin)
+    opener = urllib.request.build_opener(SafeRedirectHandler(allow_origin=allow_origin))
+    return opener.open(req, timeout=timeout)
 
 
 # What git sets for a hook, such as the index a commit is being built in. Passed on, they

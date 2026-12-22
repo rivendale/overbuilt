@@ -20,8 +20,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python tests/test_overbuilt.py
-      - name: overbuilt on itself (report only)
+      - name: overbuilt on itself
         if: github.event_name == 'pull_request'
-        run: python -m overbuilt tests --base "origin/$BASE"
         env:
           BASE: ${{ github.base_ref }}
+        run: |
+          python -m overbuilt tests --base "origin/$BASE"
+          python -m overbuilt rules --strict
+          python -m overbuilt audit --base "origin/$BASE" --strict
