@@ -296,7 +296,7 @@ def load_config_file(path: str | Path, *, require_exists: bool = False) -> dict:
         try:
             with open(f, "rb") as fh:
                 user = tomllib.load(fh)
-        except (OSError, tomllib.TOMLDecodeError) as e:
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
             raise Fail(f"{label}: {e}") from None
         for key, value in user.items():
             if key not in DEFAULTS:

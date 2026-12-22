@@ -386,21 +386,62 @@ class TestsProcess(unittest.TestCase):
             mock.MagicMock(returncode=0, stdout=gql_page([gnode(1, True), gnode(2, True)], True, "c1")),
             mock.MagicMock(returncode=0, stdout="{trunc"),
             mock.MagicMock(returncode=0, stdout=gql_page([gnode(3, True), gnode(4, True)], True, "c2")),
-            mock.MagicMock(returncode=0, stdout=gql_page([gnode(5, True)], True, "c2")),  # repeated cursor guard
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(5, True)], True, "c2")),
         ]
         sleeps = []
-        with mock.patch.object(process_check.subprocess, "run", side_effect=seq):
-            prs, trunc, warns = process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=2, sleep=sleeps.append)
-        self.assertEqual(([p["number"] for p in prs], trunc, warns, len(sleeps)), ([1, 2, 3, 4], True, [], 2))
+        with mock.patch.object(process_check.subprocess, "run", side_effect=seq) as m_run:
+            prs, trunc, warns = process_check.fetch_churn("org/2048", limit=4, page_size=2, retries=2, sleep=sleeps.append)
+        self.assertEqual(([p["number"] for p in prs], trunc, warns, sleeps), ([1, 2, 3, 4], True, [], [0.5, 0.5]))
+        call0 = m_run.call_args_list[0].args[0]
+        call3 = m_run.call_args_list[3].args[0]
+        self.assertIn("name=2048", call0)
+        self.assertEqual(call0[call0.index("name=2048") - 1], "-f")  # string variable, never -F
+        self.assertEqual(call3[call3.index("after=c1") - 1], "-f")
         self.assertEqual(prs[0]["labels"], [{"name": "ready"}])
         self.assertEqual(prs[0]["statusCheckRollup"], [{"conclusion": "SUCCESS", "status": "COMPLETED"}])
 
-        # Page 1 failure raises Fail; page 2 transient failure preserves page 1 with warning
+        # Repeated cursor below limit deduplicates PRs and reports partial warning; GraphQL errors/missing nodes fail
+        with mock.patch.object(process_check.subprocess, "run", side_effect=[
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(7, True)], True, "dup")),
+            mock.MagicMock(returncode=0, stdout=gql_page([gnode(7, True)], True, "dup")),
+        ]):
+            dprs, dtrunc, dwarns = process_check.fetch_churn("org/repo", limit=10, page_size=2, retries=0, sleep=lambda _: None)
+        self.assertEqual(([p["number"] for p in dprs], dtrunc, len(dwarns)), ([7], False, 1))
+        self.assertIn("missing or repeated pagination cursor", dwarns[0])
+        with mock.patch.object(process_check.subprocess, "run", return_value=mock.MagicMock(
+            returncode=0, stdout=json.dumps({"data": {"repository": None}, "errors": ["bad query"]})
+        )):
+            with self.assertRaises(Fail):
+                process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=0, sleep=lambda _: None)
+        with mock.patch.object(process_check.subprocess, "run", return_value=mock.MagicMock(
+            returncode=0, stdout=json.dumps({"data": {"repository": None}})
+        )):
+            with self.assertRaises(Fail):
+                process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=0, sleep=lambda _: None)
+
+        # Nested connection truncation suppresses rapid abort and emits warnings; detail timeout is skipped partially
+        trunc_node = {**gnode(8, True), "state": "CLOSED", "mergedAt": None,
+                      "closedAt": "2026-12-21T10:00:10Z",
+                      "labels": {"pageInfo": {"hasNextPage": True}, "nodes": []},
+                      "files": {"pageInfo": {"hasNextPage": True}, "nodes": []},
+                      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": True}, "nodes": []}}}}]}}
+        with mock.patch.object(process_check.subprocess, "run", side_effect=[
+            mock.MagicMock(returncode=0, stdout=gql_page([trunc_node, gnode(9, False)], False, None)),
+            mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
+        ]):
+            tprs, _, twarns = process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=0, sleep=lambda _: None)
+        self.assertEqual(process_check.analyze_churn(tprs, now=now)["rapid_aborts"], [])
+        self.assertTrue(any("labels truncated" in w for w in twarns) and any("files truncated" in w for w in twarns)
+                        and any("check contexts truncated" in w for w in twarns) and any("skipped detail for PR #9" in w for w in twarns))
+
+        # Page 1 failure raises Fail; page 2 transient failure preserves page 1 with warning; verify backoff [0.5, 1.0]
+        backoff = []
         with mock.patch.object(process_check.subprocess, "run", side_effect=[
             mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
-        ] * 2):
+        ] * 3):
             with self.assertRaises(Fail):
-                process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=1, sleep=lambda _: None)
+                process_check.fetch_churn("org/repo", limit=4, page_size=2, retries=2, sleep=backoff.append)
+        self.assertEqual(backoff, [0.5, 1.0])
         with mock.patch.object(process_check.subprocess, "run", side_effect=[
             mock.MagicMock(returncode=0, stdout=gql_page([gnode(10, True), gnode(11, True)], True, "c1")),
             mock.MagicMock(returncode=1, stdout="", stderr="HTTP 504 Gateway Timeout"),
@@ -412,15 +453,21 @@ class TestsProcess(unittest.TestCase):
         self.assertIn("(partial)", rendered_p)
         self.assertIn("? warning: partial PR list after 2 PR(s)", rendered_p)
 
-        # #84: run_churn_org skips archived repos, aggregates totals/flags, and survives a transient single-repo error
+        # #84: run_churn_org skips archived repos, survives non-transient Fail, stops on rate limit, fails if all fail
         repo_list = [
             {"nameWithOwner": "org/arch", "isArchived": True},
-            {"nameWithOwner": "org/down", "isArchived": False},
-            {"nameWithOwner": "org/live", "isArchived": False},
+            {"nameWithOwner": "org/a-live", "isArchived": False},
+            {"nameWithOwner": "org/b-perm", "isArchived": False},
+            {"nameWithOwner": "org/c-rate", "isArchived": False},
+            {"nameWithOwner": "org/d-never", "isArchived": False},
         ]
+        seen_repos = []
         def fake_rc(repo, *_a, **_kw):
-            if repo == "org/down":
-                raise process_check._TransientGhError("502 on down")
+            seen_repos.append(repo)
+            if repo == "org/b-perm":
+                raise Fail("SAML forbidden")
+            if repo == "org/c-rate":
+                raise Fail("API rate limit exceeded")
             return {"window_days": 60, "prs_checked": 2, "carrier_total": 2, "carrier_aborted": 2,
                     "carrier_abort_rate": 1.0, "rapid_aborts": [], "rebase_bounces": [],
                     "open_prs": 3, "open_draft_prs": 1, "conflict_magnets": [], "truncated": False,
@@ -428,11 +475,19 @@ class TestsProcess(unittest.TestCase):
         with mock.patch.object(process_check, "_run_gh_json", return_value=repo_list), \
                 mock.patch.object(process_check, "run_churn", side_effect=fake_rc):
             org_r = process_check.run_churn_org("org", DEFAULTS, include_drafts=True)
-        self.assertEqual((org_r["repos_checked"], org_r["carrier_aborted"], org_r["partial"]), (1, 2, True))
-        self.assertIn("org/live: merge-train abort rate", process_check.render_churn_org(org_r))
-        self.assertIn("? warning: skipped org/down", process_check.render_churn_org(org_r))
+        self.assertEqual((org_r["repos_checked"], org_r["partial"], seen_repos), (1, True, ["org/a-live", "org/b-perm", "org/c-rate"]))
+        self.assertIn("org/a-live: merge-train abort rate", process_check.render_churn_org(org_r))
+        self.assertIn("stopped org scan after rate-limit error", process_check.render_churn_org(org_r))
+        with mock.patch.object(process_check, "_run_gh_json", return_value=repo_list[:3]), \
+                mock.patch.object(process_check, "run_churn", side_effect=process_check._TransientGhError("timeout")):
+            with self.assertRaises(Fail):
+                process_check.run_churn_org("org", DEFAULTS)
 
-        # Config validation (bool vs int pitfall, draft label, --config symlink) and CLI flags
+        # CLI --include-drafts overrides config conflict_magnet_draft_label; non-UTF-8 config rejected
+        with mock.patch.object(process_check, "fetch_churn", return_value=([], False, [])) as m_fc:
+            process_check.run_churn("org/repo", {**DEFAULTS, "conflict_magnet_draft_label": "ready"},
+                                    include_drafts=True, carrier_patterns=[])
+            self.assertEqual(m_fc.call_args.kwargs["carrier_patterns"], [])
         with tempfile.TemporaryDirectory() as td:
             cfg_p = Path(td) / "org.toml"
             cfg_p.write_text('process_carrier_branches = ["custom/*"]\nconflict_magnet_include_drafts = true\nconflict_magnet_draft_label = "ready"\n', encoding="utf-8")
@@ -442,6 +497,10 @@ class TestsProcess(unittest.TestCase):
             bad_bool.write_text("conflict_magnet_include_drafts = 1\n", encoding="utf-8")
             with self.assertRaises(Fail):
                 common.load_config_file(bad_bool, require_exists=True)
+            bad_utf8 = Path(td) / "utf8.toml"
+            bad_utf8.write_bytes(b"\xff\xfe")
+            with self.assertRaises(Fail):
+                common.load_config_file(bad_utf8, require_exists=True)
             sym = Path(td) / "sym.toml"
             sym.symlink_to(cfg_p)
             with self.assertRaises(Fail):
