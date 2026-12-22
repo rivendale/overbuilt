@@ -308,8 +308,11 @@ class TestsWords(unittest.TestCase):
         )
         sents = words_check.sentences(words_check.visible_text(menubar))
         self.assertEqual(sents, ["Our process", "Meet the team", "First part and second part ."])
-        menu = '<div role="menu"><span role="menuitem">Alpha</span><span role="menuitem">Beta</span></div>'
-        self.assertEqual(words_check.sentences(words_check.visible_text(menu)), ["Alpha", "Beta"])
+        menu = '<div role="menu"><span role="menuitem">Alpha</span> following text.<span role="menuitem">Beta</span></div>'
+        self.assertEqual(words_check.sentences(words_check.visible_text(menu)), ["Alpha", "following text.", "Beta"])
+        # Same-tag inner elements do not prematurely close an outer ARIA menu container.
+        nested_menu = '<div role="menu"><div><a>First</a></div><div><a>Second</a><a>Third</a></div></div>'
+        self.assertEqual(words_check.sentences(words_check.visible_text(nested_menu)), ["First", "Second", "Third"])
         # Void element with role="menubar" does not leak onto later paragraphs.
         void_leak = '<input role="menubar"><p>Keep <a href="/a">inline link</a> together.</p>'
         self.assertEqual(words_check.sentences(words_check.visible_text(void_leak)), ["Keep inline link together."])

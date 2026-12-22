@@ -473,10 +473,12 @@ def render_leftovers(r: dict) -> str:
     return "\n".join(out)
 
 
-CHURN_FIELDS = "number,title,state,isDraft,headRefName,createdAt,closedAt,mergedAt,updatedAt,files,comments,reviews,commits,statusCheckRollup"
+CHURN_LIST_FIELDS = "number,title,state,isDraft,headRefName,createdAt,closedAt,mergedAt,updatedAt,files,statusCheckRollup"
+CHURN_DETAIL_FIELDS = "comments,reviews,commits"
 _MERGE_MAIN_RE = re.compile(r"^Merge (?:branch|remote-tracking branch) '(?:origin/)?(?:main|master)'", re.I)
 _FAILED_CONCLUSIONS = frozenset({"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"})
 _AUTO_BOT_LOGINS = frozenset({"dependabot[bot]", "app/dependabot", "renovate[bot]", "app/renovate"})
+_GH_TIMEOUT_SEC = 60
 
 
 def _is_carrier_branch(head_ref: str, patterns: tuple[str, ...] | list[str]) -> bool:
@@ -509,17 +511,43 @@ def _validate_repo(repo: str) -> str:
     return repo
 
 
+def _patch_id(diff_text: str, cwd: str | Path) -> str | None:
+    if not diff_text.strip():
+        return ""
+    r = subprocess.run(
+        ["git", "patch-id", "--stable"],
+        input=diff_text,
+        text=True,
+        capture_output=True,
+        cwd=cwd,
+        env=clean_env(),
+    )
+    if r.returncode != 0:
+        return None
+    line = r.stdout.strip()
+    return line.split()[0] if line else ""
+
+
 def _is_zero_net_diff(before_sha: str, after_sha: str, cwd: str | Path | None) -> bool | None:
     if not cwd or not _SHA40_RE.fullmatch(before_sha) or not _SHA40_RE.fullmatch(after_sha):
         return None
-    for base in ("origin/main", "main"):
-        try:
-            d1 = git(["diff", base + "..." + before_sha], cwd)
-            d2 = git(["diff", base + "..." + after_sha], cwd)
-            return d1 == d2
-        except Fail:
-            continue
-    return None
+    try:
+        parents = git(["rev-list", "--parents", "-n", "1", after_sha], cwd).strip().split()
+        if len(parents) != 3:
+            return None
+        _, _p1, p2 = parents
+        mb = git(["merge-base", before_sha, p2], cwd).strip()
+        if not _SHA40_RE.fullmatch(mb):
+            return None
+        d_before = git(["diff", mb, before_sha], cwd)
+        d_after = git(["diff", p2, after_sha], cwd)
+    except Fail:
+        return None
+    pid_before = _patch_id(d_before, cwd)
+    pid_after = _patch_id(d_after, cwd)
+    if pid_before is None or pid_after is None:
+        return None
+    return pid_before == pid_after
 
 
 def analyze_churn(
@@ -531,10 +559,11 @@ def analyze_churn(
     rapid_abort_sec: int = 60,
     now: datetime | None = None,
     cwd: str | Path | None = None,
+    truncated: bool = False,
 ) -> dict:
     ref = now or datetime.now(timezone.utc)
     cutoff_sec = window_days * 86400
-    carrier_total = 0
+    carrier_merged = 0
     carrier_aborted = 0
     rapid_aborts: list[dict] = []
     rebase_bounces: list[dict] = []
@@ -551,8 +580,9 @@ def analyze_churn(
         closed = _parse_ts(pr.get("closedAt"))
         merged = _parse_ts(pr.get("mergedAt"))
         updated = _parse_ts(pr.get("updatedAt"))
+        is_carrier = _is_carrier_branch(head_ref, carrier_patterns)
         is_open_non_draft = state == "OPEN" and not pr.get("isDraft")
-        if is_open_non_draft:
+        if is_open_non_draft and not is_carrier:
             open_prs += 1
             seen_paths = {
                 f["path"] for f in pr.get("files") or ()
@@ -565,9 +595,10 @@ def analyze_churn(
             continue
         in_window += 1
 
-        if _is_carrier_branch(head_ref, carrier_patterns):
-            carrier_total += 1
-            if state == "CLOSED" and merged is None:
+        if is_carrier:
+            if state == "MERGED" or merged is not None:
+                carrier_merged += 1
+            elif state == "CLOSED" and merged is None:
                 carrier_aborted += 1
                 if created is not None and closed is not None:
                     dur = (closed - created).total_seconds()
@@ -578,7 +609,7 @@ def analyze_churn(
                             "duration_seconds": round(dur, 1),
                         })
 
-        # Rebase/sync bounce: review/comment -> merge-from-main commit -> review/comment with no feature commit between.
+        # Rebase/sync bounce: review/comment -> merge-from-main commit (in window) -> review/comment with no feature commit between.
         note_stamps = [c.get("createdAt") for c in pr.get("comments") or () if isinstance(c, dict) and (c.get("body") or "").strip()]
         note_stamps += [rv.get("submittedAt") for rv in pr.get("reviews") or () if isinstance(rv, dict) and (rv.get("body") or "").strip()]
         notes = sorted(t for s in note_stamps if (t := _parse_ts(s)) is not None)
@@ -594,6 +625,8 @@ def analyze_churn(
         commits.sort(key=lambda x: x[0])
         if len(notes) >= 2 and commits:
             for idx, (cdt, oid, msg) in enumerate(commits):
+                if (ref - cdt).total_seconds() > cutoff_sec:
+                    continue
                 if not _MERGE_MAIN_RE.search(msg):
                     continue
                 prior_notes = [t for t in notes if t < cdt]
@@ -617,7 +650,9 @@ def analyze_churn(
                 })
                 break
 
-    abort_rate = round(carrier_aborted / carrier_total, 3) if carrier_total else 0.0
+    carrier_total = carrier_merged + carrier_aborted
+    raw_abort_rate = (carrier_aborted / carrier_total) if carrier_total else 0.0
+    abort_rate = round(raw_abort_rate, 3)
     conflict_magnets: list[dict] = []
     if open_prs >= 3:
         for path, count in sorted(open_file_counts.items(), key=lambda x: (-x[1], x[0])):
@@ -626,8 +661,8 @@ def analyze_churn(
                 conflict_magnets.append({"path": path, "open_prs": count, "share": round(share, 3)})
 
     flags: list[str] = []
-    if carrier_aborted >= 2 and abort_rate >= 0.25:
-        flags.append(f"merge-train abort rate {round(abort_rate * 100)}% ({carrier_aborted}/{carrier_total} carrier PRs closed unmerged)")
+    if carrier_aborted >= 2 and raw_abort_rate >= 0.25:
+        flags.append(f"merge-train abort rate {round(abort_rate * 100)}% ({carrier_aborted}/{carrier_total} closed carrier PRs unmerged)")
     if rapid_aborts:
         flags.append(f"{len(rapid_aborts)} rapid-abort carrier PR(s) (<{rapid_abort_sec}s, 0 failed checks)")
     if rebase_bounces:
@@ -646,22 +681,52 @@ def analyze_churn(
         "rebase_bounces": rebase_bounces,
         "open_prs": open_prs,
         "conflict_magnets": conflict_magnets,
+        "truncated": truncated,
         "flags": flags,
     }
 
 
-def fetch_churn(repo: str | None, limit: int = 100) -> list[dict]:
-    cmd = ["gh", "pr", "list", "--state", "all", "--limit", str(limit), "--json", CHURN_FIELDS]
+def fetch_churn(repo: str | None, limit: int = 100, *, carrier_patterns: list[str] | tuple[str, ...] = ("merge-train/*", "gh-readonly-queue/*"), window_days: int = 60) -> tuple[list[dict], bool]:
+    cmd = ["gh", "pr", "list", "--state", "all", "--limit", str(limit + 1), "--json", CHURN_LIST_FIELDS]
     if repo:
         cmd += ["--repo", _validate_repo(repo)]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC)
     except FileNotFoundError:
         raise Fail("the GitHub CLI (gh) is needed for process --churn") from None
+    except subprocess.TimeoutExpired:
+        raise Fail("gh pr list timed out") from None
     if r.returncode != 0:
         raise Fail(f"gh pr list failed: {r.stderr.strip()}")
     data = json.loads(r.stdout)
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        return [], False
+    truncated = len(data) > limit
+    prs = data[:limit]
+    ref = datetime.now(timezone.utc)
+    cutoff_sec = window_days * 86400
+    for pr in prs:
+        if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
+            continue
+        head_ref = pr.get("headRefName") if isinstance(pr.get("headRefName"), str) else ""
+        if _is_carrier_branch(head_ref, carrier_patterns):
+            continue
+        activity = _parse_ts(pr.get("closedAt") or pr.get("mergedAt") or pr.get("updatedAt") or pr.get("createdAt"))
+        if activity is not None and (ref - activity).total_seconds() > cutoff_sec:
+            continue
+        vcmd = ["gh", "pr", "view", str(pr["number"]), "--json", CHURN_DETAIL_FIELDS]
+        if repo:
+            vcmd += ["--repo", _validate_repo(repo)]
+        try:
+            vr = subprocess.run(vcmd, capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            raise Fail(f"gh pr view timed out for #{pr['number']}") from None
+        if vr.returncode != 0:
+            raise Fail(f"gh pr view failed for #{pr['number']}: {vr.stderr.strip()}")
+        detail = json.loads(vr.stdout)
+        if isinstance(detail, dict):
+            pr.update(detail)
+    return prs, truncated
 
 
 def run_churn(repo: str | None, cfg: dict, *, window_days: int = 60, limit: int = 100, cwd: str | Path | None = None) -> dict:
@@ -670,18 +735,21 @@ def run_churn(repo: str | None, cfg: dict, *, window_days: int = 60, limit: int 
             cwd = repo_root(".")
         except Fail:
             cwd = None
-    prs = fetch_churn(repo, limit=limit)
+    carrier_patterns = cfg.get("process_carrier_branches", ("merge-train/*", "gh-readonly-queue/*"))
+    prs, truncated = fetch_churn(repo, limit=limit, carrier_patterns=carrier_patterns, window_days=window_days)
     return analyze_churn(
         prs,
-        carrier_patterns=cfg.get("process_carrier_branches") or ("merge-train/*", "gh-readonly-queue/*"),
+        carrier_patterns=carrier_patterns,
         window_days=window_days,
         cwd=cwd,
+        truncated=truncated,
     )
 
 
 def render_churn(r: dict) -> str:
+    trunc = " (sample truncated)" if r.get("truncated") else ""
     out = [
-        f"process (churn, {r['window_days']}d window): checked {r['prs_checked']} PR(s); "
+        f"process (churn, {r['window_days']}d window): checked {r['prs_checked']} PR(s){trunc}; "
         f"carriers {r['carrier_aborted']}/{r['carrier_total']} aborted ({round(r['carrier_abort_rate'] * 100)}%); "
         f"rapid aborts {len(r['rapid_aborts'])}; rebase bounces {len(r['rebase_bounces'])}; "
         f"conflict magnets {len(r['conflict_magnets'])} (across {r['open_prs']} open PRs)"
@@ -750,21 +818,22 @@ def analyze_backlog(
 def fetch_backlog(org: str | None = None, repo: str | None = None) -> tuple[list[dict], dict[str, list[dict]], dict[str, list[dict]], bool]:
     try:
         truncated = False
-        if org:
+        if org is not None:
             rr = subprocess.run(
-                ["gh", "repo", "list", _validate_org(org), "--limit", "500", "--json", "nameWithOwner,isArchived"],
-                capture_output=True, text=True,
+                ["gh", "repo", "list", _validate_org(org), "--limit", "501", "--json", "nameWithOwner,isArchived,hasIssuesEnabled"],
+                capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC,
             )
             if rr.returncode != 0:
                 raise Fail(f"gh repo list failed: {rr.stderr.strip()}")
             repos = json.loads(rr.stdout)
-            if len(repos) >= 500:
+            if len(repos) > 500:
                 truncated = True
+                repos = repos[:500]
         else:
-            cmd = ["gh", "repo", "view", "--json", "nameWithOwner,isArchived"]
-            if repo:
+            cmd = ["gh", "repo", "view", "--json", "nameWithOwner,isArchived,hasIssuesEnabled"]
+            if repo is not None:
                 cmd.insert(3, _validate_repo(repo))
-            rr = subprocess.run(cmd, capture_output=True, text=True)
+            rr = subprocess.run(cmd, capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC)
             if rr.returncode != 0:
                 raise Fail(f"gh repo view failed: {rr.stderr.strip()}")
             repos = [json.loads(rr.stdout)]
@@ -774,27 +843,36 @@ def fetch_backlog(org: str | None = None, repo: str | None = None) -> tuple[list
             full = str(info.get("nameWithOwner") or "")
             if not full:
                 continue
-            ir = subprocess.run(
-                ["gh", "issue", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "number,labels,createdAt,updatedAt"],
-                capture_output=True, text=True,
-            )
-            if ir.returncode != 0:
-                raise Fail(f"gh issue list failed for {full}: {ir.stderr.strip()}")
+            if info.get("hasIssuesEnabled") is False:
+                issues_by_repo[full] = []
+            else:
+                ir = subprocess.run(
+                    ["gh", "issue", "list", "--repo", full, "--state", "open", "--limit", "501", "--json", "number,labels,createdAt,updatedAt"],
+                    capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC,
+                )
+                if ir.returncode != 0:
+                    raise Fail(f"gh issue list failed for {full}: {ir.stderr.strip()}")
+                i_data = json.loads(ir.stdout)
+                if len(i_data) > 500:
+                    truncated = True
+                    i_data = i_data[:500]
+                issues_by_repo[full] = i_data
             pr_r = subprocess.run(
-                ["gh", "pr", "list", "--repo", full, "--state", "open", "--limit", "500", "--json", "number,author,headRefName"],
-                capture_output=True, text=True,
+                ["gh", "pr", "list", "--repo", full, "--state", "open", "--limit", "501", "--json", "number,author,headRefName"],
+                capture_output=True, text=True, timeout=_GH_TIMEOUT_SEC,
             )
             if pr_r.returncode != 0:
                 raise Fail(f"gh pr list failed for {full}: {pr_r.stderr.strip()}")
-            i_data = json.loads(ir.stdout)
             p_data = json.loads(pr_r.stdout)
-            if len(i_data) >= 500 or len(p_data) >= 500:
+            if len(p_data) > 500:
                 truncated = True
-            issues_by_repo[full] = i_data
+                p_data = p_data[:500]
             prs_by_repo[full] = p_data
         return repos, issues_by_repo, prs_by_repo, truncated
     except FileNotFoundError:
         raise Fail("the GitHub CLI (gh) is needed for process --backlog") from None
+    except subprocess.TimeoutExpired:
+        raise Fail("gh backlog query timed out") from None
 
 
 def run_backlog(*, org: str | None = None, repo: str | None = None, stale_days: int = 30) -> dict:

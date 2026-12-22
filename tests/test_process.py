@@ -191,6 +191,8 @@ class TestsProcess(unittest.TestCase):
         subprocess.run(["git", "-C", str(g), "checkout", "-q", "-"], check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(g), "merge", "--no-ff", "-m", "Merge branch 'main'", "main"], check=True, stdout=subprocess.DEVNULL)
         clean_merge_sha = subprocess.check_output(["git", "-C", str(g), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-C", str(g), "checkout", "-q", "-B", "dirty-branch", feat_sha], check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(g), "merge", "--no-ff", "--no-commit", "main"], check=True, stdout=subprocess.DEVNULL)
         (g / "feat.txt").write_text("changed in merge\n")
         subprocess.run(["git", "-C", str(g), "add", "-A"], check=True)
         commit(g, "Merge branch 'main' dirty")
@@ -208,6 +210,42 @@ class TestsProcess(unittest.TestCase):
         self.assertEqual(rb[0]["basis"], "zero-net-diff")
         bounce_dirty = {**bounce_pr, "commits": [bounce_pr["commits"][0], {**bounce_pr["commits"][1], "oid": dirty_merge_sha}]}
         self.assertEqual(process_check.analyze_churn([bounce_dirty], now=now, cwd=g)["rebase_bounces"], [])
+        # Even after merging the PR onto main, historical patch-id comparison still holds.
+        subprocess.run(["git", "-C", str(g), "checkout", "-q", "main"], check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(g), "merge", "--no-ff", "-m", "merge pr", clean_merge_sha], check=True, stdout=subprocess.DEVNULL)
+        self.assertTrue(process_check._is_zero_net_diff(feat_sha, clean_merge_sha, g))
+        self.assertFalse(process_check._is_zero_net_diff(feat_sha, dirty_merge_sha, g))
+
+        # Historical 2025 bounce on recently merged PR is excluded; 125/501 (<25%) does not trigger; open carrier excluded.
+        old_bounce = {
+            "number": 10, "state": "MERGED", "headRefName": "feat/old-bounce",
+            "createdAt": "2025-01-01T00:00:00Z", "mergedAt": "2026-12-21T12:00:00Z",
+            "comments": [{"body": "r1", "createdAt": "2025-01-02T00:00:00Z"},
+                         {"body": "r2", "createdAt": "2025-01-04T00:00:00Z"}],
+            "reviews": [],
+            "commits": [{"oid": "c" * 40, "committedDate": "2025-01-01T00:00:00Z", "messageHeadline": "feat"},
+                        {"oid": "d" * 40, "committedDate": "2025-01-03T00:00:00Z", "messageHeadline": "Merge branch 'main'"}],
+        }
+        self.assertEqual(process_check.analyze_churn([old_bounce], now=now)["rebase_bounces"], [])
+        edge_carriers = [
+            {"number": n, "state": "CLOSED", "mergedAt": None, "headRefName": f"merge-train/{n}",
+             "createdAt": "2026-12-20T10:00:00Z", "closedAt": "2026-12-20T10:05:00Z"}
+            for n in range(125)
+        ] + [
+            {"number": 200 + n, "state": "MERGED", "mergedAt": "2026-12-20T10:10:00Z", "headRefName": f"merge-train/m{n}",
+             "createdAt": "2026-12-20T10:00:00Z"}
+            for n in range(376)
+        ] + [
+            {"number": 999, "state": "OPEN", "isDraft": False, "headRefName": "merge-train/open",
+             "createdAt": "2026-12-21T00:00:00Z", "files": [{"path": "manifest.sha256"}]}
+        ]
+        ec = process_check.analyze_churn(edge_carriers, now=now)
+        self.assertEqual((ec["carrier_total"], ec["open_prs"], ec["flags"]), (501, 0, []))
+        # Explicit empty process_carrier_branches is preserved.
+        from unittest import mock
+        with mock.patch.object(process_check, "fetch_churn", return_value=([], False)) as m_fc:
+            process_check.run_churn("org/repo", {**DEFAULTS, "process_carrier_branches": []})
+            self.assertEqual(m_fc.call_args.kwargs["carrier_patterns"], [])
 
         # CLI validation & flag-injection refusal
         with self.assertRaises(Fail):
@@ -219,6 +257,8 @@ class TestsProcess(unittest.TestCase):
             ["process", "--churn", "--window-days", "0"],
             ["process", "--churn", "--limit", "1001"],
             ["process", "--backlog", "--stale-days", "0"],
+            ["process", "--backlog", "--org", ""],
+            ["process", "--backlog", "--repo", ""],
             ["process", "--backlog", "--org", "rivendale", "--repo", "rivendale/overbuilt"],
         ):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -253,6 +293,21 @@ class TestsProcess(unittest.TestCase):
         self.assertIn("org/archived [archived]: 1 issues", out)
         self.assertIn("(1 auto)", out)
         self.assertIn("org/bloated: 5 open issues (60% unlabeled, 40% >30d stale)", out)
+
+        # fetch_backlog skips issue queries when hasIssuesEnabled is False and only flags >500 as truncated.
+        from unittest import mock
+        exact_500 = [{"number": n, "labels": [{"name": "bug"}], "updatedAt": "2026-12-21T00:00:00Z"} for n in range(500)]
+        with mock.patch.object(process_check.subprocess, "run", side_effect=[
+            mock.MagicMock(returncode=0, stdout=json.dumps([
+                {"nameWithOwner": "org/no-issues", "isArchived": False, "hasIssuesEnabled": False},
+                {"nameWithOwner": "org/full", "isArchived": False, "hasIssuesEnabled": True},
+            ])),
+            mock.MagicMock(returncode=0, stdout="[]"),
+            mock.MagicMock(returncode=0, stdout=json.dumps(exact_500)),
+            mock.MagicMock(returncode=0, stdout="[]"),
+        ]):
+            _, ib, _, trunc = process_check.fetch_backlog(org="org")
+            self.assertEqual((ib["org/no-issues"], len(ib["org/full"]), trunc), ([], 500, False))
 
 
 

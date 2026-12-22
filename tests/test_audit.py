@@ -405,9 +405,16 @@ class TestsAudit(unittest.TestCase):
                 ".githooks/pre-push": (
                     "#!/bin/sh\n"
                     "cargo test test_foo\n"
+                    "cargo test \\\n  -p pkg\n"
                     "vitest run --changed\n"
+                    "vitest run auth\n"
+                    "pytest tests\n"
                     "pytest tests/unit/test_a.py\n"
                     "go test -run TestX ./...\n"
+                    "npm run test:unit\n"
+                    'echo "pytest"\n'
+                    "pip install pytest\n"
+                    "command -v pytest\n"
                 ),
                 ".github/workflows/ci.yml": (
                     "on: pull_request\n"
@@ -424,10 +431,48 @@ class TestsAudit(unittest.TestCase):
                     "          vitest run\n"
                     "          pytest\n"
                     "          go test ./...\n"
+                    "          npm test\n"
+                    "      - run: >\n"
+                    "          pytest\n"
+                    "          -k smoke\n"
+                    "      - run: | # trailing header comment\n"
+                    "          echo ok\n"
+                    "        name: pytest\n"
                 ),
             },
         )
         self.assertEqual(audit_check.run("main", DEFAULTS, filt)["findings"], [])
+        # Redirection, compound second segment, and env-prefixed npm test (no secret leak in label).
+        edge_dup = repo(
+            {"README.md": "hi\n"},
+            {
+                ".githooks/pre-push": (
+                    "#!/bin/sh\n"
+                    "cargo test 2>&1\n"
+                    "pytest -k one && pytest\n"
+                    "API_KEY=ghp_supersecret12345678901234567890123456 npm test\n"
+                ),
+                ".github/workflows/ci.yml": (
+                    "on: pull_request\n"
+                    "permissions:\n  contents: read\n"
+                    "concurrency:\n  group: ci\n  cancel-in-progress: true\n"
+                    "jobs:\n"
+                    "  test:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 15\n"
+                    "    steps:\n"
+                    f"      - uses: actions/checkout@{sha}\n"
+                    "      - run: | # comment\n"
+                    "          cargo test\n"
+                    "          pytest\n"
+                    "          npm test\n"
+                ),
+            },
+        )
+        r_edge = audit_check.run("main", DEFAULTS, edge_dup)
+        edge_hits = [f for f in r_edge["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"]
+        self.assertEqual(len(edge_hits), 3, r_edge["findings"])
+        self.assertNotIn("supersecret", json.dumps(edge_hits))
         r_allow = audit_check.run("main", dict(DEFAULTS, audit_allow_paths=[".githooks/pre-push"]), dup)
         self.assertEqual([f for f in r_allow["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"], [])
 

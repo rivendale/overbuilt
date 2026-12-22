@@ -134,10 +134,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise Fail(f"use only one of {', '.join(modes)}")
             if modes and a.pr:
                 raise Fail(f"PR numbers cannot be combined with {modes[0]}")
-            if a.org and not a.backlog:
+            if a.org is not None and not a.backlog:
                 raise Fail("--org is only used with --backlog")
-            if a.org and a.repo:
+            if a.org is not None and a.repo is not None:
                 raise Fail("use only one of --org or --repo with --backlog")
+            if a.org is not None and not a.org.strip():
+                raise Fail("--org must not be empty")
+            if a.repo is not None and not a.repo.strip():
+                raise Fail("--repo must not be empty")
             if a.window_days < 1:
                 raise Fail("--window-days must be at least 1")
             if not (1 <= a.limit <= 1000):

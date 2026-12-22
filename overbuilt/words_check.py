@@ -152,8 +152,9 @@ class _VisibleTextParser(HTMLParser):
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
         self._button_pre_depths: list[int] = []
-        self._menu_containers: list[str] = []
-        self._menu_container_counts: dict[str, int] = {}
+        self._menu_stack: list[tuple[str, bool, bool]] = []
+        self._menu_tag_counts: dict[str, int] = {}
+        self._menu_depth = 0
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
@@ -225,11 +226,15 @@ class _VisibleTextParser(HTMLParser):
             if tag == "pre":
                 self._pre_depth += 1
             roles = {tok for k, v in attrs if k == "role" and v for tok in v.lower().split()}
-            if (roles & _ARIA_MENU_CONTAINERS) and tag not in _VOID_TAGS:
-                self._menu_containers.append(tag)
-                self._menu_container_counts[tag] = self._menu_container_counts.get(tag, 0) + 1
-                self.parts.append((True, " \n "))
-            elif (roles & _ARIA_MENU_ITEMS) or (self._menu_containers and tag == "a"):
+            is_menu = bool(roles & _ARIA_MENU_CONTAINERS) and tag not in _VOID_TAGS
+            is_item = bool(roles & _ARIA_MENU_ITEMS)
+            in_menu = self._menu_depth > 0
+            if tag not in _VOID_TAGS:
+                self._menu_stack.append((tag, is_menu, is_item))
+                self._menu_tag_counts[tag] = self._menu_tag_counts.get(tag, 0) + 1
+                if is_menu:
+                    self._menu_depth += 1
+            if is_menu or is_item or (in_menu and tag == "a"):
                 self.parts.append((True, " \n "))
             else:
                 self._emit_tag(tag)
@@ -287,18 +292,25 @@ class _VisibleTextParser(HTMLParser):
                     self._pre_depth -= 1
             elif tag not in _PRE_PHRASING_END_TAGS:
                 self.refused = True
-        if self._menu_container_counts.get(tag):
-            while self._menu_containers:
-                popped = self._menu_containers.pop()
-                left = self._menu_container_counts[popped] - 1
+        if self._menu_tag_counts.get(tag):
+            matched_menu = matched_item = False
+            while self._menu_stack:
+                popped, was_menu, was_item = self._menu_stack.pop()
+                left = self._menu_tag_counts[popped] - 1
                 if left:
-                    self._menu_container_counts[popped] = left
+                    self._menu_tag_counts[popped] = left
                 else:
-                    del self._menu_container_counts[popped]
+                    del self._menu_tag_counts[popped]
+                if was_menu:
+                    self._menu_depth -= 1
                 if popped == tag:
+                    matched_menu, matched_item = was_menu, was_item
                     break
-            self.parts.append((True, " \n "))
-        elif self._menu_containers and tag == "a":
+            if matched_menu or matched_item or (self._menu_depth > 0 and tag == "a"):
+                self.parts.append((True, " \n "))
+            else:
+                self._emit_tag(tag)
+        elif self._menu_depth > 0 and tag == "a":
             self.parts.append((True, " \n "))
         else:
             self._emit_tag(tag)
