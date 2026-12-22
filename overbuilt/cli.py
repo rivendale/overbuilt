@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, audit_check, break_check, old_check, orphans_check, process_check, rules_check, ship_check, tests_check, words_check
+from . import __version__, audit_check, break_check, init_cmd, old_check, orphans_check, process_check, rules_check, ship_check, tests_check, words_check
 from .common import Fail, load_config, repo_root, safe_text
 
 
@@ -69,9 +69,13 @@ def main(argv: list[str] | None = None) -> int:
     sh = sub.add_parser("ship", parents=[common], help="public-launch checks on URLs, HTML files, or build dirs")
     sh.add_argument("targets", nargs="+", help="URLs, HTML files, or build directories")
 
+    ini = sub.add_parser("init", parents=[common], help="write starter .overbuilt.toml and report-only PR workflow")
+    ini.add_argument("--force", action="store_true", help="overwrite existing starter files")
+    ini.add_argument("--dry-run", action="store_true", help="show what would be written without modifying files")
+
     a = ap.parse_args(argv)
     try:
-        need_repo = a.cmd in ("tests", "break", "old", "rules", "audit", "check") or (a.cmd == "process" and a.leftovers)
+        need_repo = a.cmd in ("tests", "break", "old", "rules", "audit", "check", "init") or (a.cmd == "process" and a.leftovers)
         cfg = load_config(repo_root() if need_repo else ".")
         flagged = False
         if a.cmd == "check":
@@ -149,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "audit":
             r = audit_check.run(a.base, cfg)
             text, flagged = audit_check.render(r), bool(r["flags"])
+        elif a.cmd == "init":
+            r = init_cmd.run(".", force=a.force, dry_run=a.dry_run)
+            text, flagged = init_cmd.render(r), False
         elif a.cmd == "ship":
             items = [ship_check.run(t) for t in a.targets]
             r = items[0] if len(items) == 1 else {"targets": items}

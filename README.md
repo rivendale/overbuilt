@@ -6,7 +6,7 @@ Coding agents finish the task and then keep going. They add a tenth test for the
 step for a one-line change, and a paragraph on the page explaining how the page was made. Each addition
 looks responsible. Together they slow every later change and bury what matters.
 
-`overbuilt` has eight checks for what was overbuilt and prints what it found. It decides nothing for you.
+`overbuilt` has nine checks for what was overbuilt and prints what it found (plus `overbuilt init` to scaffold a starter config and report-only workflow). It decides nothing for you.
 
 | Check | Question it answers |
 |---|---|
@@ -28,7 +28,15 @@ Python 3.11 or later, standard library only. Works on any language's repository:
 pip install git+https://github.com/rivendale/overbuilt
 ```
 
+Once published to PyPI, you can also install or run directly with `uvx overbuilt check` or `pip install overbuilt`.
 Or clone it and run `python -m overbuilt` from the checkout.
+
+To scaffold a minimal `.overbuilt.toml` and report-only PR workflow in a repository:
+
+```sh
+overbuilt init --dry-run
+overbuilt init
+```
 
 ## Use
 
