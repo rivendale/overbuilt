@@ -529,17 +529,20 @@ def _patch_id(diff_text: str, cwd: str | Path) -> str | None:
 
 
 def _is_zero_net_diff(before_sha: str, after_sha: str, cwd: str | Path | None) -> bool | None:
-    if not cwd or not _SHA40_RE.fullmatch(before_sha) or not _SHA40_RE.fullmatch(after_sha):
+    if not cwd or not _SHA40_RE.fullmatch(after_sha):
         return None
     try:
         parents = git(["rev-list", "--parents", "-n", "1", after_sha], cwd).strip().split()
         if len(parents) != 3:
             return None
-        _, _p1, p2 = parents
-        mb = git(["merge-base", before_sha, p2], cwd).strip()
+        _, p1, p2 = parents
+        base_feature = p1 if _SHA40_RE.fullmatch(p1) else before_sha
+        if not _SHA40_RE.fullmatch(base_feature):
+            return None
+        mb = git(["merge-base", base_feature, p2], cwd).strip()
         if not _SHA40_RE.fullmatch(mb):
             return None
-        d_before = git(["diff", mb, before_sha], cwd)
+        d_before = git(["diff", mb, base_feature], cwd)
         d_after = git(["diff", p2, after_sha], cwd)
     except Fail:
         return None

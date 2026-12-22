@@ -16,7 +16,13 @@ _PYTEST_FILTER_FLAGS = frozenset({"-k", "-m", "--lf", "--last-failed"})
 _GO_FILTER_FLAGS = frozenset({"-run", "-short"})
 _UNITTEST_FILTER_FLAGS = frozenset({"-p", "--pattern", "-k"})
 _YAML_BLOCK_HEADER_RE = re.compile(r"^([|>])([+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$")
-_REDIRECT_RE = re.compile(r"^(?:\d*>>?|\d*<&|\d*>&|\d*<|&>>?)")
+def _strip_yaml_quotes(rest: str) -> str:
+    if len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"'):
+        inner = rest[1:-1]
+        if rest[0] == "'":
+            return inner.replace("''", "'")
+        return inner.replace('\\"', '"').replace("\\\\", "\\")
+    return rest
 
 
 def _safe_read_text(root: Path, rel: str) -> str | None:
@@ -47,6 +53,9 @@ def _is_workflow(path: str) -> bool:
         and parts[1] == "workflows"
         and parts[-1].lower().endswith((".yml", ".yaml"))
     )
+
+
+_REDIRECT_RE = re.compile(r"^(?:\d*>>?|\d*<&|\d*>&|\d*<|&>>?)")
 
 
 def _split_shell_segments(command_text: str) -> list[list[str]]:
@@ -108,8 +117,14 @@ def _split_shell_segments(command_text: str) -> list[list[str]]:
             i += 1
             continue
         if ch in ("&", "|"):
+            prev_ch = joined[i - 1] if i > 0 else ""
+            next_ch = joined[i + 1] if i + 1 < n else ""
+            if ch == "&" and (prev_ch in (">", "<") or next_ch == ">"):
+                buf.append(ch)
+                i += 1
+                continue
             flush_seg()
-            if i + 1 < n and joined[i + 1] == ch:
+            if next_ch == ch:
                 i += 2
             else:
                 i += 1
@@ -157,13 +172,15 @@ def _normalize_command(tokens: list[str]) -> list[str]:
     return _strip_redirects(tokens[i:])
 
 
-def _has_flag(args: list[str], flags: frozenset[str]) -> bool:
+def _has_flag(args: list[str], flags: frozenset[str], attached_short: tuple[str, ...] = ()) -> bool:
     for arg in args:
         if arg == "--":
             return False
         if arg in flags:
             return True
-        if any(arg.startswith(f + "=") for f in flags if f.startswith("--")):
+        if any(arg.startswith(f + "=") for f in flags):
+            return True
+        if attached_short and any(arg.startswith(f) and len(arg) > len(f) for f in attached_short):
             return True
     return False
 
@@ -197,6 +214,8 @@ def _unfiltered_runners(command_text: str) -> dict[str, str]:
 
         if cmd == "cargo" and rest and rest[0] == "test":
             args = rest[1:]
+            if "--no-run" in args:
+                continue
             dd_idx = args.index("--") if "--" in args else None
             after_dd = [a for a in args[dd_idx + 1:] if a and not a.startswith("-")] if dd_idx is not None else []
             before_dd = args[:dd_idx] if dd_idx is not None else args
@@ -208,7 +227,9 @@ def _unfiltered_runners(command_text: str) -> dict[str, str]:
                 found.setdefault("vitest_run", "vitest run")
         elif cmd == "pytest" or (cmd in ("python", "python3") and len(rest) >= 2 and rest[0] == "-m" and rest[1] == "pytest"):
             args = rest if cmd == "pytest" else rest[2:]
-            if not _has_flag(args, _PYTEST_FILTER_FLAGS) and not _has_positional(args, frozenset({"-c", "-o", "--rootdir", "--confcutdir", "--ignore", "--tb", "--maxfail", "--junitxml"})):
+            if "--version" in args or "--collect-only" in args or "--co" in args:
+                continue
+            if not _has_flag(args, _PYTEST_FILTER_FLAGS, attached_short=("-k", "-m")) and not _has_positional(args, frozenset({"-c", "-o", "--rootdir", "--confcutdir", "--ignore", "--tb", "--maxfail", "--junitxml"})):
                 found.setdefault("pytest", "pytest")
         elif cmd == "go" and rest and rest[0] == "test":
             args = rest[1:]
@@ -221,9 +242,8 @@ def _unfiltered_runners(command_text: str) -> dict[str, str]:
         elif cmd in ("npm", "pnpm", "yarn"):
             sub = rest[1:] if rest and rest[0] == "run" else rest
             if sub and sub[0] == "test":
-                tail = sub[1:]
-                has_filter = "--" in tail and any(a for a in tail[tail.index("--") + 1:])
-                if not has_filter:
+                tail = [a for a in sub[1:] if a != "--"]
+                if not tail:
                     found.setdefault("npm_test", "npm test")
     return found
 
@@ -250,7 +270,7 @@ def _extract_prepush_text(rel: str, text: str) -> str:
                 continue
             if in_target:
                 if line.startswith("\t"):
-                    out.append(line.strip())
+                    out.append(line.strip().lstrip("@-+"))
                 elif line.strip():
                     in_target = False
         return "\n".join(out)
@@ -262,7 +282,7 @@ def _leading_indent(line: str) -> int:
     return len(lead.expandtabs(2))
 
 
-def _extract_workflow_run_text(text: str) -> str:
+def _extract_workflow_run_scripts(text: str) -> list[str]:
     out: list[str] = []
     lines = text.splitlines()
     i = 0
@@ -294,9 +314,9 @@ def _extract_workflow_run_text(text: str) -> str:
                 out.append(" ".join(block) if folded else "\n".join(block))
             continue
         if rest:
-            out.append(rest.strip("\"'"))
+            out.append(_strip_yaml_quotes(rest))
         i += 1
-    return "\n".join(out)
+    return out
 
 
 def check_duplicate_prepush_ci(root: Path, changed_paths: list[str], redact, is_allowed=None) -> list[dict]:
@@ -328,8 +348,9 @@ def check_duplicate_prepush_ci(root: Path, changed_paths: list[str], redact, is_
         text = _safe_read_text(root, rel)
         if not text:
             continue
-        for key in _unfiltered_runners(_extract_workflow_run_text(text)):
-            ci_runners.setdefault(key, rel)
+        for script in _extract_workflow_run_scripts(text):
+            for key in _unfiltered_runners(script):
+                ci_runners.setdefault(key, rel)
 
     findings: list[dict] = []
     for key in sorted(set(local_runners) & set(ci_runners)):
