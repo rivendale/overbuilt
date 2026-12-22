@@ -457,8 +457,8 @@ def run(base: str, cmd: list[str], cfg: dict, cwd: str | Path = ".", samples: in
             left_behind = str(tree)
             left_registered = True
             cleanup_note = f"git worktree remove exited {rm_rc}" if rm_rc != 0 else ""
-        elif dir_left or rm_rc != 0:
-            left_behind = str(tree)
+        elif dir_left:
+            left_behind = str(tmp)
             left_registered = False
             cleanup_note = f"git worktree remove exited {rm_rc}" if rm_rc != 0 else "temporary directory still exists"
     except Fail:
