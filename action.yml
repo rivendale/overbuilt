@@ -64,9 +64,7 @@ runs:
           printf '### overbuilt report\n\n' >> "${GITHUB_STEP_SUMMARY}"
         fi
 
-        run_check tests --base "${base_ref}" "${strict_args[@]}"
-        run_check rules "${strict_args[@]}"
-        run_check audit --base "${base_ref}" "${strict_args[@]}"
+        run_check check --base "${base_ref}" "${strict_args[@]}"
 
         if [ -n "${WORDS_TARGETS}" ]; then
           targets=()

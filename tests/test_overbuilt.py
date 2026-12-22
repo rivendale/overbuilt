@@ -2058,6 +2058,88 @@ class Tests(unittest.TestCase):
             r_sym = audit_check.run("main", DEFAULTS, d_bad)
             self.assertEqual([f for f in r_sym["findings"] if f["kind"] == "unpinned_mcp_server" and f["file"] == ".mcp.json"], [])
 
+    def test_v04_audit_rules_process_and_check(self):
+        import io
+        from contextlib import redirect_stdout
+        from datetime import datetime, timezone
+        from overbuilt import cli
+
+        sha = "a" * 40
+        dig = "0" * 64
+        d = repo(
+            {"Dockerfile": "FROM python:3.11\n", "README.md": "ok\n"},
+            {
+                "Dockerfile": f"FROM python:3.11\nFROM node:20 AS build\nFROM scratch\nFROM $BASE\nFROM build\nFROM alpine:3.20@sha256:{dig}\n",
+                ".github/workflows/pr.yml": (
+                    "on:\n  pull_request:\npermissions:\n  contents: read\nconcurrency:\n  group: pr\n"
+                    f"jobs:\n  t:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@{sha}\n"
+                ),
+                ".github/workflows/dep-bad.yml": (
+                    "on:\n  push:\n    branches: [main]\npermissions:\n  contents: read\nconcurrency:\n  group: d\n"
+                    f"jobs:\n  d:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: docker/build-push-action@{sha}\n"
+                ),
+                ".github/workflows/dep-ok.yml": (
+                    "on:\n  push:\n    paths: ['src/**']\npermissions:\n  contents: read\nconcurrency:\n  group: d2\n"
+                    f"jobs:\n  d:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: docker/build-push-action@{sha}\n"
+                ),
+                ".claude/settings.json": json.dumps({"hooks": {"PreToolUse": [{}]}, "permissions": {"ask": ["Bash(git:*)"]}}),
+                ".gemini/settings.json": json.dumps({"permissions": {"ask": ["Bash(rm:*)"]}}),
+            },
+        )
+        ra = audit_check.run("main", DEFAULTS, d)
+        by_kind: dict[str, list[dict]] = {}
+        for f in ra["findings"]:
+            by_kind.setdefault(f["kind"], []).append(f)
+        self.assertEqual([f["line"] for f in by_kind["unpinned_dockerfile_base"]], [2])
+        self.assertEqual([f["file"] for f in by_kind["workflow_pr_no_cancel_in_progress"]], [".github/workflows/pr.yml"])
+        self.assertEqual([f["file"] for f in by_kind["workflow_unfiltered_deploy"]], [".github/workflows/dep-bad.yml"])
+        self.assertEqual([f["file"] for f in by_kind["shadowed_guard_hook"]], [".claude/settings.json"])
+
+        d_plain = repo({"AGENTS.md": "NEVER leak keys.\n", ".github/PULL_REQUEST_TEMPLATE.md": "## Summary\n"}, {"a.py": "x = 1\n"})
+        rr_plain = rules_check.run(DEFAULTS, d_plain)
+        self.assertEqual(rr_plain["pr_template_has_decisions"], False)
+        self.assertTrue(any("hard-prohibition" in f for f in rr_plain["flags"]), rr_plain)
+        self.assertIn("Key Design Decisions", rules_check.render(rr_plain))
+        self.assertEqual(rules_check.run(DEFAULTS, d)["flags"], [])
+
+        now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+        st = process_check.find_stalled([
+            {"number": 1, "title": "draft", "isDraft": True, "comments": [{"body": "x", "createdAt": "2026-12-20T00:00:00Z"}], "commits": []},
+            {"number": 2, "title": "fixed", "comments": [{"body": "fix", "createdAt": "2026-12-21T00:00:00Z"}], "commits": [{"committedDate": "2026-12-21T01:00:00Z"}]},
+            {"number": 3, "title": "parked", "comments": [{"body": "n1", "createdAt": "2026-12-20T00:00:00Z"}], "reviews": [{"body": "n2", "submittedAt": "2026-12-22T00:00:00Z"}], "commits": [{"committedDate": "2026-12-19T00:00:00Z"}]},
+        ], now=now)
+        self.assertEqual([(p["number"], p["bounces"], p["idle_hours"]) for p in st["stalled"]], [(3, 2, 12.0)])
+        big_pr = {"number": 9, "title": "big", "body": "## Summary\n", "additions": 60, "deletions": 0,
+                  "files": [{"path": "app.py", "additions": 60, "deletions": 0}], "comments": [], "reviews": [], "commits": []}
+        self.assertIn("Key Design Decisions", process_check.render(process_check.measure(big_pr)))
+
+        wt_root = repo({"app.py": "x = 1\n"}, {"app.py": "x = 2\n"})
+        wt_merged = Path(tempfile.mkdtemp(prefix="overbuilt-wt-m-")) / "m"
+        wt_dirty = Path(tempfile.mkdtemp(prefix="overbuilt-wt-d-")) / "d"
+        MADE.extend([wt_merged.parent, wt_dirty.parent])
+        subprocess.run(["git", "worktree", "add", "--detach", str(wt_merged), "main"], cwd=wt_root, check=True, capture_output=True)
+        subprocess.run(["git", "worktree", "add", "--detach", str(wt_dirty), "main"], cwd=wt_root, check=True, capture_output=True)
+        (wt_dirty / "dirty.txt").write_text("wip")
+        idx_file = Path(subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=wt_merged, check=True, capture_output=True, text=True).stdout.strip())
+        before_mtime = idx_file.stat().st_mtime_ns
+        lo = process_check.run_leftovers("main", wt_root)
+        self.assertEqual([w["path"] for w in lo["leftovers"]], [str(wt_merged.resolve())])
+        self.assertEqual(idx_file.stat().st_mtime_ns, before_mtime)
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt_merged)], cwd=wt_root, capture_output=True)
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt_dirty)], cwd=wt_root, capture_output=True)
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(d_plain)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(cli.main(["check", "--base", "main", "--json"]), 0)
+            self.assertIn("hard-prohibition", json.dumps(json.loads(buf.getvalue())["rules"]["flags"]))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["check", "--base", "main", "--strict"]), 1)
+        finally:
+            os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

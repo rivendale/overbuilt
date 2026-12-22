@@ -9,12 +9,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import fnmatch
 import json
+import os
+from pathlib import Path
+import re
 import statistics
 import subprocess
 
-from .common import DEFAULTS, Fail, kind, safe_text
+from .common import DEFAULTS, Fail, clean_env, git, kind, repo_root, safe_text
 
-FIELDS = "number,title,headRefName,additions,deletions,files,comments,reviews,commits,createdAt,mergedAt,closedAt"
+FIELDS = "number,title,body,headRefName,additions,deletions,files,comments,reviews,commits,createdAt,mergedAt,closedAt"
+OPEN_FIELDS = "number,title,isDraft,headRefName,createdAt,updatedAt,comments,reviews,commits"
+_KDD_RE = re.compile(r"^\s*#{1,4}\s+key\s+design\s+decisions\b", re.I | re.M)
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_MAX_SCAN_ENTRIES = 200_000
 
 
 def _parse_ts(value: object) -> datetime | None:
@@ -149,8 +156,10 @@ def measure(pr: dict, cfg: dict | None = None) -> dict:
         if rounds > 2:
             flags.append(f"{rounds} commits after the first note: was each round finding something new?")
     wait = _measure_wait(pr, note_times, commit_times)
+    has_kdd = bool(_KDD_RE.search(pr.get("body") or "")) if isinstance(pr.get("body"), str) else False
     return {"number": pr.get("number"), "title": pr.get("title"), "head_ref": head_ref,
             "commit_oids": commit_oids, "carrier": carrier, "carrier_reason": carrier_reason,
+            "has_key_design_decisions": has_kdd,
             "changed_lines": changed, "by_kind": kinds,
             "notes": len(notes), "note_words": words, "commits_after_first_note": rounds,
             "words_per_changed_line": per_line, **wait, "flags": flags}
@@ -251,6 +260,8 @@ def render(r: dict) -> str:
         parts.append(f"ready-to-merge {_fmt_min(r['ready_to_merge_minutes'])}{share}")
     if r.get("carrier"):
         out.append(f"  carrier (info): {safe_text(r.get('carrier_reason') or 'merge-train carrier')} (excluded from batch sums and medians)")
+    if not r.get("carrier") and k["code"] >= 50 and r.get("has_key_design_decisions") is False:
+        out.append(f"  info: PR changed {k['code']} code lines without a '## Key Design Decisions' section")
     if parts:
         out.append("  wait (info): " + "; ".join(parts))
     out += [f"  ! {safe_text(f)}" for f in r["flags"]] or ["  nothing flagged"]
@@ -281,3 +292,164 @@ def render_summary(s: dict) -> str:
     if s.get("waiting_share_median") is not None:
         lines.append(f"  waiting share: median {round(s['waiting_share_median'] * 100)}%")
     return "\n".join(lines)
+
+
+def fetch_open(repo: str | None) -> list[dict]:
+    cmd = ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", OPEN_FIELDS]
+    if repo:
+        cmd += ["--repo", repo]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise Fail("the GitHub CLI (gh) is needed for process --stalled") from None
+    if r.returncode != 0:
+        raise Fail(f"gh pr list failed: {r.stderr.strip()}")
+    data = json.loads(r.stdout)
+    return data if isinstance(data, list) else []
+
+
+def find_stalled(prs: list[dict], *, now: datetime | None = None) -> dict:
+    ref = now or datetime.now(timezone.utc)
+    checked = 0
+    stalled: list[dict] = []
+    for pr in prs:
+        if not isinstance(pr, dict) or pr.get("isDraft"):
+            continue
+        checked += 1
+        stamps = [c.get("createdAt") for c in pr.get("comments") or [] if (c.get("body") or "").strip()]
+        stamps += [rv.get("submittedAt") for rv in pr.get("reviews") or [] if (rv.get("body") or "").strip()]
+        note_times = sorted(t for s in stamps if (t := _parse_ts(s)) is not None)
+        commit_times = sorted(t for c in pr.get("commits") or [] if (t := _parse_ts(c.get("committedDate"))) is not None)
+        if not note_times:
+            continue
+        last_note = note_times[-1]
+        if commit_times and commit_times[-1] >= last_note:
+            continue
+        idle_hours = round(max(0.0, (ref - last_note).total_seconds() / 3600.0), 1)
+        stalled.append({
+            "number": pr.get("number"),
+            "title": pr.get("title") or "",
+            "head_ref": pr.get("headRefName") or "",
+            "bounces": len(note_times),
+            "idle_hours": idle_hours,
+        })
+    stalled.sort(key=lambda p: (p["idle_hours"], p["bounces"], p["number"] or 0), reverse=True)
+    flags = [f"#{p['number']} idle {p['idle_hours']}h after {p['bounces']} note(s): {p['title']}" for p in stalled]
+    return {"open_checked": checked, "stalled": stalled, "flags": flags}
+
+
+def run_stalled(repo: str | None) -> dict:
+    return find_stalled(fetch_open(repo))
+
+
+def render_stalled(r: dict) -> str:
+    out = [f"process (stalled): checked {r['open_checked']} open non-draft PR(s); {len(r['stalled'])} awaiting response"]
+    for p in r["stalled"]:
+        out.append(f"  ! #{safe_text(str(p['number']))} idle {p['idle_hours']}h after {p['bounces']} note(s): {safe_text(p['title'])}")
+    if not r["stalled"]:
+        out.append("  nothing stalled")
+    return "\n".join(out)
+
+
+def _dir_size_bytes(path: Path) -> tuple[int, bool]:
+    total = 0
+    seen = 0
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    if seen > _MAX_SCAN_ENTRIES:
+                        return total, True
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total, False
+
+
+def _parse_worktrees(porcelain: str) -> list[dict]:
+    items: list[dict] = []
+    cur: dict | None = None
+    for line in porcelain.splitlines():
+        if not line.strip():
+            if cur is not None:
+                items.append(cur)
+                cur = None
+            continue
+        if line.startswith("worktree "):
+            if cur is not None:
+                items.append(cur)
+            cur = {"path": line[9:], "head": "", "branch": "", "bare": False, "prunable": False}
+        elif cur is not None:
+            if line.startswith("HEAD "):
+                cur["head"] = line[5:].strip()
+            elif line.startswith("branch "):
+                cur["branch"] = line[7:].strip()
+            elif line == "bare":
+                cur["bare"] = True
+            elif line.startswith("prunable"):
+                cur["prunable"] = True
+    if cur is not None:
+        items.append(cur)
+    return items
+
+
+def run_leftovers(base: str = "main", cwd: str | Path = ".") -> dict:
+    root = repo_root(cwd)
+    base_sha = git(["rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}"], root).strip()
+    entries = _parse_worktrees(git(["worktree", "list", "--porcelain"], root))
+    linked = [e for e in entries[1:] if not e["bare"]]
+    leftovers: list[dict] = []
+    prunable: list[str] = []
+    for e in linked:
+        wt = Path(e["path"])
+        if e["prunable"] or not wt.exists() or wt.is_symlink():
+            prunable.append(e["path"])
+            continue
+        try:
+            dirty = git(["--no-optional-locks", "status", "--porcelain"], wt).strip()
+        except Fail:
+            continue
+        if dirty or not _SHA40_RE.fullmatch(e["head"]):
+            continue
+        anc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", e["head"], base_sha],
+            cwd=root,
+            capture_output=True,
+            env=clean_env(),
+        )
+        if anc.returncode != 0:
+            continue
+        size_b, truncated = _dir_size_bytes(wt)
+        leftovers.append({
+            "path": e["path"],
+            "head": e["head"],
+            "branch": e["branch"],
+            "size_mb": round(size_b / (1024 * 1024), 1),
+            "size_truncated": truncated,
+        })
+    flags = [f"merged clean worktree {w['path']} ({w['size_mb']} MB)" for w in leftovers]
+    return {"base": base, "checked": len(linked), "leftovers": leftovers, "prunable": prunable, "flags": flags}
+
+
+def render_leftovers(r: dict) -> str:
+    out = [f"process (leftovers): checked {r['checked']} linked worktree(s) against {safe_text(r['base'])}; {len(r['leftovers'])} clean merged, {len(r['prunable'])} prunable"]
+    for w in r["leftovers"]:
+        plus = "+" if w.get("size_truncated") else ""
+        br = f" ({safe_text(w['branch'])})" if w.get("branch") else ""
+        out.append(f"  ! {safe_text(w['path'])}{br} [{w['size_mb']}{plus} MB]")
+    for p in r["prunable"]:
+        out.append(f"  ? prunable: {safe_text(p)} (run git worktree prune)")
+    if not r["leftovers"] and not r["prunable"]:
+        out.append("  nothing left over")
+    return "\n".join(out)

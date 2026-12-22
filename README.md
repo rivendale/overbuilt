@@ -13,10 +13,11 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt tests` | How much test did this change add for how much code, which tests are new, and which look padded or mock-heavy? |
 | `overbuilt break` | If the changed code were wrong, would any test notice? |
 | `overbuilt old` | Do the tests this change touched fail on the code as it was before? |
-| `overbuilt process` | How much review and waiting did pull request(s) carry for what they changed? |
+| `overbuilt check` | Run `tests`, `rules`, and `audit` together in one pass with a unified JSON envelope and exit code. |
+| `overbuilt process` | How much review and waiting did pull request(s) carry (`--stalled` lists open PRs awaiting response; `--leftovers` lists clean merged linked worktrees)? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
-| `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` instruction files growing past their line budget, and does `DESIGN.md` carry YAML front matter within budget? |
-| `overbuilt audit` | Did this change add unpinned GitHub Actions, unpinned MCP server declarations (`git+`/`npx`/`uvx`), sensitive filenames, pipe-to-shell installs, token shapes, or CI workflow defects (missing `timeout-minutes` / `concurrency`, Pages `cancel-in-progress: true`, `permissions: write-all`)? |
+| `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` within budget, do hard prohibitions have hook/CI enforcement, and does `DESIGN.md` carry YAML front matter within budget? |
+| `overbuilt audit` | Did this change add unpinned GitHub Actions, unpinned MCP servers (`git+`/`npx`/`uvx`), unpinned `Dockerfile` `FROM` digests, static `permissions.ask` entries shadowing dynamic hooks, sensitive filenames, pipe-to-shell installs, token shapes, or CI workflow defects (`timeout-minutes`, `concurrency`, `cancel-in-progress`, unfiltered deploy triggers, `permissions: write-all`)? |
 | `overbuilt ship` | Does a public page/build carry metadata, `og:image`, privacy/terms/contact links, safe headers, and zero exposed stacks or secrets? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.
@@ -100,6 +101,14 @@ overbuilt old --base main --package-dir apps/api \
 # Cargo workspace (share CARGO_TARGET_DIR so temporary checkouts do not rebuild dependencies)
 CARGO_TARGET_DIR="$PWD/target" overbuilt break --base main --package-dir crates/core -- cargo test
 ```
+
+```sh
+overbuilt check --base main
+overbuilt process --stalled
+overbuilt process --leftovers --base main
+```
+
+`overbuilt check` runs `tests`, `rules`, and `audit` in one invocation. `process --stalled` lists open non-draft PRs whose latest activity is a review/comment with no commit since; `process --leftovers` inspects linked worktrees offline using `git --no-optional-locks status` (never deleting anything).
 
 ```sh
 overbuilt process 482

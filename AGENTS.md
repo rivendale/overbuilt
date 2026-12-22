@@ -5,7 +5,7 @@ Zero-dependency Python 3.11+ CLI and GitHub composite action (`ai-check-overbuil
 ## Modules
 
 - `overbuilt/`: `tests_check.py`, `orphans_check.py`, `break_check.py`, `old_check.py`, `process_check.py`, `words_check.py`, `rules_check.py`, `audit_check.py`, `ship_check.py`, `cli.py`, `common.py`.
-- `action.yml`: composite GitHub Action running `tests`, `rules`, `audit`, and optional `words --local-only`.
+- `action.yml`: composite GitHub Action running `check` (`tests`, `rules`, `audit`) and optional `words --local-only`.
 - `tests/test_overbuilt.py`: stdlib `unittest` suite with hostile fixtures.
 
 ## Rules
@@ -20,6 +20,5 @@ Zero-dependency Python 3.11+ CLI and GitHub composite action (`ai-check-overbuil
 
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -m overbuilt rules --strict
-python3 -m overbuilt audit --base origin/main --strict
+python3 -m overbuilt check --base origin/main --strict
 ```

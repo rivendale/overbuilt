@@ -110,7 +110,26 @@ _CANCEL_TRUE_LINE_RE = re.compile(r"""^[ \t]+['\"]?cancel-in-progress['\"]?[ \t]
 _CANCEL_TRUE_INLINE_RE = re.compile(r"""['\"]?cancel-in-progress['\"]?[ \t]*:[ \t]*['\"]?true['\"]?(?=[ \t,}]|$)""", re.I)
 _WF_USES_RE = re.compile(r"""^[ \t]*(?:-[ \t]+)?(?:"uses"|'uses'|uses)[ \t]*:[ \t]*["']?([^"'\s#]+)["']?[ \t]*$""")
 _TRIGGER_EVENTS = frozenset({"pull_request", "pull_request_target", "push"})
+_PUSH_FILTER_KEYS = frozenset({"paths", "paths-ignore", "tags", "tags-ignore"})
 _PAGES_ACTIONS = ("actions/deploy-pages@", "actions/upload-pages-artifact@")
+_SERVER_DEPLOY_ACTIONS = (
+    "docker/build-push-action@",
+    "google-github-actions/deploy-cloudrun@",
+    "superfly/flyctl-actions@",
+    "aws-actions/amazon-ecs-deploy-task-definition@",
+    "cloudflare/wrangler-action@",
+)
+_DOCKER_FROM_RE = re.compile(
+    r"^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?([^\s#]+)(?:[ \t]+AS[ \t]+([A-Za-z0-9_.-]+))?",
+    re.I,
+)
+_SHA256_DIGEST_RE = re.compile(r"@sha256:[0-9a-fA-F]{64}$")
+_CLI_SETTINGS_SUFFIXES = (
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".gemini/settings.json",
+    ".gemini/settings.local.json",
+)
 
 
 def _inline_trigger_names(text: str) -> set[str]:
@@ -489,11 +508,114 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
     return out
 
 
-def _has_pr_or_push_trigger(lines: list[str], on_line: int, on_rest: str) -> bool:
+def _is_dockerfile(path: str) -> bool:
+    base = path.rsplit("/", 1)[-1].lower()
+    return base == "dockerfile" or base.startswith("dockerfile.") or base.endswith(".dockerfile")
+
+
+def _is_cli_settings(path: str) -> bool:
+    low = path.lower()
+    return any(low == s or low.endswith("/" + s) for s in _CLI_SETTINGS_SUFFIXES)
+
+
+def _audit_dockerfile(root: Path, path: str, safe_path: str, added_line_nums: set[int]) -> list[dict]:
+    if not added_line_nums:
+        return []
+    text = _read_head_text(root, path)
+    if text is None:
+        return []
+    out: list[dict] = []
+    stages: set[str] = set()
+    in_cont = False
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if in_cont:
+            in_cont = stripped.endswith("\\")
+            continue
+        m = _DOCKER_FROM_RE.match(raw)
+        if m:
+            image, alias = m.group(1), m.group(2)
+            if (
+                lineno in added_line_nums
+                and image.lower() != "scratch"
+                and not image.startswith("$")
+                and image.lower() not in stages
+                and not _SHA256_DIGEST_RE.search(image)
+            ):
+                out.append({
+                    "kind": "unpinned_dockerfile_base",
+                    "file": safe_path,
+                    "line": lineno,
+                    "detail": _redact(
+                        f"unpinned Dockerfile base image '{image}' (pin to @sha256:<64-hex> digest)"
+                    ),
+                })
+            if alias:
+                stages.add(alias.lower())
+        in_cont = stripped.endswith("\\")
+    return out
+
+
+def _find_ask_line(text: str) -> int:
+    in_perms = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if re.search(r'"permissions"\s*:', line):
+            in_perms = True
+        elif in_perms and re.search(r'"ask"\s*:', line):
+            return lineno
+    return 1
+
+
+def _audit_cli_settings(root: Path, path: str, safe_path: str) -> list[dict]:
+    text = _read_head_text(root, path)
+    if text is None:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    hooks = data.get("hooks")
+    has_dynamic_guard = isinstance(hooks, dict) and bool(hooks.get("PreToolUse") or hooks.get("BeforeTool"))
+    if not has_dynamic_guard:
+        return []
+    perms = data.get("permissions")
+    ask = perms.get("ask") if isinstance(perms, dict) else None
+    if not isinstance(ask, list):
+        return []
+    line_no = _find_ask_line(text)
+    out: list[dict] = []
+    for entry in ask:
+        if isinstance(entry, str) and entry.strip():
+            out.append({
+                "kind": "shadowed_guard_hook",
+                "file": safe_path,
+                "line": line_no,
+                "detail": _redact(
+                    f"static permissions.ask entry '{entry.strip()}' overrides dynamic PreToolUse/BeforeTool hooks"
+                ),
+            })
+    return out
+
+
+def _parse_on_triggers(lines: list[str], on_line: int, on_rest: str) -> tuple[set[str], bool]:
+    """Return (trigger_names, push_filtered) from top-level YAML `on:`."""
     stripped_rest = on_rest.strip()
     if stripped_rest:
-        return bool(_inline_trigger_names(stripped_rest) & _TRIGGER_EVENTS)
+        names = _inline_trigger_names(stripped_rest)
+        push_filtered = False
+        if stripped_rest.startswith("{") and stripped_rest.endswith("}") and "push" in names:
+            pm = re.search(r"""(?:['"]?push['"]?)[ \t]*:[ \t]*\{([^}]*)\}""", stripped_rest)
+            if pm:
+                push_filtered = any(k in pm.group(1) for k in ("paths:", "paths-ignore:", "tags:", "tags-ignore:"))
+        return names, push_filtered
+    names: set[str] = set()
+    push_filtered = False
     child_indent: int | None = None
+    in_push = False
     for raw in lines[on_line:]:
         clean = _strip_yaml_comment(raw)
         if not clean.strip():
@@ -504,16 +626,40 @@ def _has_pr_or_push_trigger(lines: list[str], on_line: int, on_rest: str) -> boo
             break
         if child_indent is None:
             child_indent = indent
-        if indent != child_indent:
-            continue
-        if item.startswith("-"):
-            ev = item[1:].strip().strip("\"'")
-            if ev in _TRIGGER_EVENTS:
-                return True
-        else:
+        if indent == child_indent:
+            in_push = False
+            if item.startswith("-"):
+                ev = item[1:].strip().strip("\"'")
+                if ev:
+                    names.add(ev)
+            else:
+                km = _PROP_KEY_RE.match(clean)
+                if km:
+                    ev = _key_name(km)
+                    names.add(ev)
+                    if ev == "push":
+                        in_push = True
+                        rest = km.group(4).strip()
+                        if rest and any(k in rest for k in ("paths:", "paths-ignore:", "tags:", "tags-ignore:")):
+                            push_filtered = True
+        elif in_push and indent > child_indent:
             km = _PROP_KEY_RE.match(clean)
-            if km and _key_name(km) in _TRIGGER_EVENTS:
-                return True
+            if km and _key_name(km) in _PUSH_FILTER_KEYS:
+                push_filtered = True
+    return names, push_filtered
+
+
+def _top_concurrency_cancels(lines: list[str], c_line: int, c_rest: str) -> bool:
+    if c_rest.strip():
+        return bool(_CANCEL_TRUE_INLINE_RE.search(c_rest))
+    for raw in lines[c_line:]:
+        clean = _strip_yaml_comment(raw)
+        if not clean.strip():
+            continue
+        if raw[0] not in (" ", "\t"):
+            break
+        if _CANCEL_TRUE_LINE_RE.match(clean):
+            return True
     return False
 
 
@@ -546,9 +692,10 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
                 "detail": "workflow sets broad 'permissions: write-all' (scope to least privilege)",
             })
 
-    # 2. Missing top-level concurrency on pull_request / push workflows
+    # 2. Trigger checks: missing top-level concurrency on pull_request / push workflows
     on_line, on_rest = top_keys["on"]
-    if _has_pr_or_push_trigger(lines, on_line, on_rest) and "concurrency" not in top_keys:
+    triggers, push_filtered = _parse_on_triggers(lines, on_line, on_rest)
+    if (triggers & _TRIGGER_EVENTS) and "concurrency" not in top_keys:
         out.append({
             "kind": "workflow_missing_concurrency",
             "file": safe_path,
@@ -582,13 +729,26 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
     if cur_job is not None:
         job_blocks.append(cur_job)
 
-    # Track Pages actions from actual uses: entries (not substrings inside run: scripts).
+    # Track Pages and server/container deploy actions from actual uses: entries.
     is_pages = False
+    is_server_deploy = False
     for raw in lines:
         um = _WF_USES_RE.match(_strip_yaml_comment(raw))
-        if um and um.group(1).startswith(_PAGES_ACTIONS):
+        if not um:
+            continue
+        ref = um.group(1)
+        if ref.startswith(_PAGES_ACTIONS):
             is_pages = True
-            break
+        if ref.startswith(_SERVER_DEPLOY_ACTIONS):
+            is_server_deploy = True
+
+    if "push" in triggers and not push_filtered and is_server_deploy:
+        out.append({
+            "kind": "workflow_unfiltered_deploy",
+            "file": safe_path,
+            "line": on_line,
+            "detail": "push deploy workflow has no 'paths' or 'paths-ignore' filter (docs-only merges will trigger full deploys)",
+        })
 
     # 3a. Job-level checks (permissions: write-all, missing timeout-minutes)
     job_conc_cancel_lines: list[int] = []
@@ -633,7 +793,7 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
                 "detail": _redact(f"job '{job_id}' has no job-level timeout-minutes (default is 360)"),
             })
 
-    # 4. Pages deploy workflow using cancel-in-progress: true (top-level or job-level, block or flow mapping)
+    # 4. Pages deploy cancel-in-progress: true, vs. non-Pages PR concurrency lacking cancel-in-progress: true
     if is_pages:
         cancel_lines: list[int] = list(job_conc_cancel_lines)
         if "concurrency" in top_keys:
@@ -656,6 +816,15 @@ def _audit_workflow_file(root: Path, path: str, safe_path: str) -> list[dict]:
                 "file": safe_path,
                 "line": lineno,
                 "detail": "Pages deploy workflow uses 'cancel-in-progress: true' (can cancel an active deploy mid-publish; use false)",
+            })
+    elif (triggers & {"pull_request", "pull_request_target"}) and "concurrency" in top_keys:
+        c_line, c_rest = top_keys["concurrency"]
+        if not _top_concurrency_cancels(lines, c_line, c_rest):
+            out.append({
+                "kind": "workflow_pr_no_cancel_in_progress",
+                "file": safe_path,
+                "line": c_line,
+                "detail": "pull_request workflow concurrency does not set 'cancel-in-progress: true' (stale PR runs keep burning CI minutes)",
             })
     return out
 
@@ -686,6 +855,11 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
             findings.extend(_audit_workflow_file(root, path, safe_path))
         if _is_mcp_config(path):
             findings.extend(_audit_mcp_config_file(root, path, safe_path))
+        if _is_dockerfile(path):
+            added_nums = {lineno for lineno, _ in added.get(path, ())}
+            findings.extend(_audit_dockerfile(root, path, safe_path, added_nums))
+        if _is_cli_settings(path):
+            findings.extend(_audit_cli_settings(root, path, safe_path))
 
     for path, rows in added.items():
         if _allowed(path, allow):

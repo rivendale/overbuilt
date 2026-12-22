@@ -46,9 +46,15 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("command", nargs=argparse.REMAINDER,
                    help="-- then the test command; a {tests} argument becomes the changed test files")
 
-    p = sub.add_parser("process", parents=[common], help="review weight and wait times on pull request(s) (needs gh)")
-    p.add_argument("pr", nargs="+", help="pull request number(s) or URL(s)")
+    c = sub.add_parser("check", parents=[common], help="run tests, rules, and audit checks together")
+    c.add_argument("--base", default="main", help="branch or commit to compare with (default: main)")
+
+    p = sub.add_parser("process", parents=[common], help="review weight, wait times, stalled PRs, or leftover worktrees")
+    p.add_argument("pr", nargs="*", help="pull request number(s) or URL(s)")
     p.add_argument("--repo", help="owner/name, if not the current repository")
+    p.add_argument("--stalled", action="store_true", help="list open non-draft PRs whose latest activity is a note (needs gh)")
+    p.add_argument("--leftovers", action="store_true", help="list clean linked worktrees already merged into --base (report-only)")
+    p.add_argument("--base", default="main", help="base ref for --leftovers (default: main)")
 
     w = sub.add_parser("words", parents=[common], help="sentences on a page that a visitor did not need")
     w.add_argument("targets", nargs="+", help="URLs or HTML/text files")
@@ -65,9 +71,18 @@ def main(argv: list[str] | None = None) -> int:
 
     a = ap.parse_args(argv)
     try:
-        cfg = load_config(repo_root() if a.cmd in ("tests", "break", "old", "rules", "audit") else ".")
+        need_repo = a.cmd in ("tests", "break", "old", "rules", "audit", "check") or (a.cmd == "process" and a.leftovers)
+        cfg = load_config(repo_root() if need_repo else ".")
         flagged = False
-        if a.cmd == "tests":
+        if a.cmd == "check":
+            rt = tests_check.run(a.base, cfg)
+            rr = rules_check.run(cfg)
+            ra = audit_check.run(a.base, cfg)
+            flags = [*rt["flags"], *rr["flags"], *ra["flags"]]
+            r = {"tests": rt, "rules": rr, "audit": ra, "flags": flags}
+            text = "\n\n".join([tests_check.render(rt), rules_check.render(rr), audit_check.render(ra)])
+            flagged = bool(flags)
+        elif a.cmd == "tests":
             if a.orphans:
                 r = orphans_check.run(cfg, gate_script=a.gate_script)
                 text, flagged = orphans_check.render(r), False
@@ -87,17 +102,30 @@ def main(argv: list[str] | None = None) -> int:
             r = old_check.run(a.base, cmd, cfg, package_dir=a.package_dir, links=a.link)
             text, flagged = old_check.render(r), old_check.flagged(r)
         elif a.cmd == "process":
-            items = [process_check.run(pr_id, a.repo, cfg) for pr_id in a.pr]
-            if len(items) == 1:
-                r = items[0]
-                flagged = bool(r["flags"])
-                text = process_check.render(r)
+            if a.stalled and a.leftovers:
+                raise Fail("use only one of --stalled or --leftovers")
+            if (a.stalled or a.leftovers) and a.pr:
+                raise Fail("PR numbers cannot be combined with --stalled or --leftovers")
+            if a.stalled:
+                r = process_check.run_stalled(a.repo)
+                text, flagged = process_check.render_stalled(r), bool(r["flags"])
+            elif a.leftovers:
+                r = process_check.run_leftovers(a.base)
+                text, flagged = process_check.render_leftovers(r), bool(r["flags"])
+            elif not a.pr:
+                raise Fail("give PR number(s), --stalled, or --leftovers")
             else:
-                items = process_check.mark_carriers(items)
-                flagged = any(bool(item["flags"]) for item in items)
-                summary = process_check.summarize(items)
-                r = {"prs": items, "summary": summary}
-                text = "\n".join([*(process_check.render(i) for i in items), process_check.render_summary(summary)])
+                items = [process_check.run(pr_id, a.repo, cfg) for pr_id in a.pr]
+                if len(items) == 1:
+                    r = items[0]
+                    flagged = bool(r["flags"])
+                    text = process_check.render(r)
+                else:
+                    items = process_check.mark_carriers(items)
+                    flagged = any(bool(item["flags"]) for item in items)
+                    summary = process_check.summarize(items)
+                    r = {"prs": items, "summary": summary}
+                    text = "\n".join([*(process_check.render(i) for i in items), process_check.render_summary(summary)])
         elif a.cmd == "rules":
             r = rules_check.run(cfg)
             text, flagged = rules_check.render(r), bool(r["flags"])
