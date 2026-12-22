@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import audit_hooks
 from .common import Fail, added_lines, changed_files, git_bytes, repo_root, safe_text
 
 _SHA40 = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -1015,6 +1016,9 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
                         "detail": f"possible {label} added",
                     })
                     break
+
+    changed_paths = [p for _, p in files if not _allowed(p, allow)]
+    findings.extend(audit_hooks.check_duplicate_prepush_ci(root, changed_paths, _redact, is_allowed=lambda p: _allowed(p, allow)))
 
     flags = [
         _redact(

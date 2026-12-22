@@ -53,10 +53,11 @@ KINDS = {
         r"\bthis (page|site|website|section|dashboard|tool) (is|was|shows|lists|contains|provides|helps|lets|allows)\b",
         r"\b(below|here) (you'll|you will|you can) (find|see)\b", r"\bwelcome to\b", r"\bin this (section|page)\b",
         r"\b(click|tap|select|press) (on )?(the|a|any) \w+ (below|above )?to\b", r"\bscroll down\b",
-        r"\bplain[- ](?:english|language) (?:guide|summary|summaries|overview|explanation|tiers?|breakdown|notes?|charts?|tables?|views?|version|copy|text|layout|dashboard)\b",
+        r"\bplain[- ](?:english|language) (?:guide|guides|overview|explanation|tiers?|breakdown|notes?|charts?|tables?|views?|version|copy|text|layout|dashboard)\b",
+        r"(?:^|\b(?:our|this|your|see|view|read)\s+(?:a\s+|the\s+)?)plain[- ](?:english|language) summar(?:y|ies)\b",
         r"\bat-a-glance (?:results?|metrics?|numbers?|charts?|tables?|views?|summaries|summary|overview|guide|comparison|dashboard|cards?|stats?|breakdown)\b",
         r"^at a glance(?:\s*[:—–-]|$)",
-        r"\b(?:metrics?|numbers?|results?|charts?|tables?|stats?|data|revenue|pricing|plans?|scores?|overview|summary|comparison|performance|progress) at a glance\b",
+        r"(?:^|\b(?:see|view|show|shows|display|displays|compare|compares|key|all|your|our)\s+(?:the\s+|key\s+|your\s+|our\s+)?)(?:metrics?|numbers?|results?|charts?|tables?|stats?|data|revenue|pricing|plans?|scores?|overview|summary|comparison|performance|progress) at a glance\b",
         r"\beasy[- ]to[- ](?:read|scan|understand) (?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|tiers?|pages?|sections?|format|overview|copy|text)\b",
         r"\b(?:charts?|tables?|graphics?|layouts?|guides?|views?|dashboards?|summaries|summary|pages?|sections?|copy|text) (?:is |are |that (?:is|are) )?easy[- ]to[- ](?:read|scan|understand)\b",
         r"\bdesigned for (?:clarity|readability|scannability)\b",
@@ -104,9 +105,15 @@ _BLOCK_TAGS = frozenset({
 _TABLE_TAGS = frozenset({"table", "tr", "td", "th", "tbody", "thead", "tfoot", "caption", "col", "colgroup"})
 _PRE_PHRASING_END_TAGS = frozenset({
     "a", "abbr", "b", "bdi", "bdo", "br", "button", "cite", "code", "data", "del", "dfn", "em", "i",
-    "img", "input", "ins", "kbd", "label", "mark", "output", "q", "s", "samp", "select", "small",
-    "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
+    "img", "input", "ins", "kbd", "label", "mark", "option", "output", "q", "s", "samp", "select", "small",
+    "span", "strong", "sub", "sup", "textarea", "time", "u", "var", "wbr",
 })
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+})
+_ARIA_MENU_CONTAINERS = frozenset({"menu", "menubar"})
+_ARIA_MENU_ITEMS = frozenset({"menuitem", "menuitemcheckbox", "menuitemradio"})
 _SHELL_TAGS = frozenset({"html", "body", "div", "script"})
 _SCRIPT_IN_DATA = re.compile(r"<script(?=[\t\n\r\f />])", re.I | re.ASCII)
 _UNFINISHED_END_TAG = re.compile(r"^</[A-Za-z]", re.ASCII)
@@ -144,6 +151,9 @@ class _VisibleTextParser(HTMLParser):
         self.skip_stack: list[str] = []
         self._skip_counts: dict[str, int] = {}
         self._pre_depth = 0
+        self._button_pre_depths: list[int] = []
+        self._menu_containers: list[str] = []
+        self._menu_container_counts: dict[str, int] = {}
         self.parts: list[tuple[bool, str]] = []  # (preserve_newlines, text)
         self.saw_markup = self.saw_script = self.saw_shell = self.refused = False
 
@@ -210,9 +220,19 @@ class _VisibleTextParser(HTMLParser):
         if not self.skip_stack:
             if tag == "plaintext" or (self._pre_depth > 0 and tag in _TABLE_TAGS):
                 self.refused = True
+            if tag == "button":
+                self._button_pre_depths.append(self._pre_depth)
             if tag == "pre":
                 self._pre_depth += 1
-            self._emit_tag(tag)
+            roles = {tok for k, v in attrs if k == "role" and v for tok in v.lower().split()}
+            if (roles & _ARIA_MENU_CONTAINERS) and tag not in _VOID_TAGS:
+                self._menu_containers.append(tag)
+                self._menu_container_counts[tag] = self._menu_container_counts.get(tag, 0) + 1
+                self.parts.append((True, " \n "))
+            elif (roles & _ARIA_MENU_ITEMS) or (self._menu_containers and tag == "a"):
+                self.parts.append((True, " \n "))
+            else:
+                self._emit_tag(tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         foreign = self._active_foreign()
@@ -257,12 +277,31 @@ class _VisibleTextParser(HTMLParser):
                 if not self.skip_stack:
                     self.parts.append((False, " "))
             return
-        if self._pre_depth > 0:
+        if tag == "button" and self._button_pre_depths:
+            saved_pre = self._button_pre_depths.pop()
+            self._pre_depth = min(self._pre_depth, saved_pre)
+        elif self._pre_depth > 0:
             if tag == "pre":
-                self._pre_depth -= 1
+                min_depth = self._button_pre_depths[-1] if self._button_pre_depths else 0
+                if self._pre_depth > min_depth:
+                    self._pre_depth -= 1
             elif tag not in _PRE_PHRASING_END_TAGS:
                 self.refused = True
-        self._emit_tag(tag)
+        if self._menu_container_counts.get(tag):
+            while self._menu_containers:
+                popped = self._menu_containers.pop()
+                left = self._menu_container_counts[popped] - 1
+                if left:
+                    self._menu_container_counts[popped] = left
+                else:
+                    del self._menu_container_counts[popped]
+                if popped == tag:
+                    break
+            self.parts.append((True, " \n "))
+        elif self._menu_containers and tag == "a":
+            self.parts.append((True, " \n "))
+        else:
+            self._emit_tag(tag)
 
     def handle_data(self, data: str) -> None:
         if self.skip_stack == ["head"] and data.strip():

@@ -14,10 +14,10 @@ looks responsible. Together they slow every later change and bury what matters.
 | `overbuilt break` | If the changed code were wrong, would any test notice? |
 | `overbuilt old` | Do the tests this change touched fail on the code as it was before? |
 | `overbuilt check` | Run `tests`, `rules`, and `audit` together in one pass with a unified JSON envelope and exit code. |
-| `overbuilt process` | How much review and waiting did pull request(s) carry (`--stalled` lists open PRs awaiting response; `--leftovers` lists clean merged linked worktrees)? |
+| `overbuilt process` | How much review and waiting did pull request(s) carry (`--stalled` lists open PRs awaiting response; `--leftovers` lists clean merged linked worktrees; `--churn` reports merge-train aborts, rebase bounces, and conflict magnets; `--backlog` reports unlabeled/stale issues and open items on archived repos)? |
 | `overbuilt words` | Which sentences on this page did a visitor not need? |
 | `overbuilt rules` | Are `AGENTS.md` / `CLAUDE.md` within budget, do hard prohibitions have hook/CI enforcement, and does `DESIGN.md` carry YAML front matter within budget? |
-| `overbuilt audit` | Did this change add unpinned GitHub Actions, unpinned MCP servers (`git+`/`npx`/`uvx`), unpinned `Dockerfile` `FROM` digests, static `permissions.ask` entries shadowing dynamic hooks, sensitive filenames, pipe-to-shell installs, token shapes, or CI workflow defects (`timeout-minutes`, `concurrency`, `cancel-in-progress`, unfiltered deploy triggers, `permissions: write-all`)? |
+| `overbuilt audit` | Did this change add unpinned GitHub Actions, unpinned MCP servers (`git+`/`npx`/`uvx`), unpinned `Dockerfile` `FROM` digests, static `permissions.ask` entries shadowing dynamic hooks, sensitive filenames, pipe-to-shell installs, token shapes, duplicate unfiltered pre-push/CI test commands, or CI workflow defects (`timeout-minutes`, `concurrency`, `cancel-in-progress`, unfiltered deploy triggers, `permissions: write-all`)? |
 | `overbuilt ship` | Does a public page/build carry metadata, `og:image`, privacy/terms/contact links, safe headers, and zero exposed stacks or secrets? |
 
 Python 3.11 or later, standard library only. Works on any language's repository: it reads `git diff`.

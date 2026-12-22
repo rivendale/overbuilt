@@ -49,11 +49,17 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("check", parents=[common], help="run tests, rules, and audit checks together")
     c.add_argument("--base", default="main", help="branch or commit to compare with (default: main)")
 
-    p = sub.add_parser("process", parents=[common], help="review weight, wait times, stalled PRs, or leftover worktrees")
+    p = sub.add_parser("process", parents=[common], help="review weight, wait times, stalled PRs, leftovers, churn, or backlog")
     p.add_argument("pr", nargs="*", help="pull request number(s) or URL(s)")
     p.add_argument("--repo", help="owner/name, if not the current repository")
+    p.add_argument("--org", help="GitHub organization/owner to scan with --backlog")
     p.add_argument("--stalled", action="store_true", help="list open non-draft PRs whose latest activity is a note (needs gh)")
     p.add_argument("--leftovers", action="store_true", help="list clean linked worktrees already merged into --base (report-only)")
+    p.add_argument("--churn", action="store_true", help="report merge-train aborts, rebase bounces, and conflict magnets (needs gh)")
+    p.add_argument("--backlog", action="store_true", help="report unlabeled/stale issues and open items on archived repos (needs gh)")
+    p.add_argument("--window-days", type=int, default=60, help="lookback window in days for --churn (default: 60)")
+    p.add_argument("--limit", type=int, default=100, help="max PRs to inspect for --churn (default: 100)")
+    p.add_argument("--stale-days", type=int, default=30, help="age threshold in days for --backlog (default: 30)")
     p.add_argument("--base", default="main", help="base ref for --leftovers (default: main)")
 
     w = sub.add_parser("words", parents=[common], help="sentences on a page that a visitor did not need")
@@ -123,18 +129,35 @@ def main(argv: list[str] | None = None) -> int:
             r = old_check.run(a.base, cmd, cfg, package_dir=a.package_dir, links=a.link)
             text, flagged = old_check.render(r), old_check.flagged(r)
         elif a.cmd == "process":
-            if a.stalled and a.leftovers:
-                raise Fail("use only one of --stalled or --leftovers")
-            if (a.stalled or a.leftovers) and a.pr:
-                raise Fail("PR numbers cannot be combined with --stalled or --leftovers")
+            modes = [name for name, on in (("--stalled", a.stalled), ("--leftovers", a.leftovers), ("--churn", a.churn), ("--backlog", a.backlog)) if on]
+            if len(modes) > 1:
+                raise Fail(f"use only one of {', '.join(modes)}")
+            if modes and a.pr:
+                raise Fail(f"PR numbers cannot be combined with {modes[0]}")
+            if a.org and not a.backlog:
+                raise Fail("--org is only used with --backlog")
+            if a.org and a.repo:
+                raise Fail("use only one of --org or --repo with --backlog")
+            if a.window_days < 1:
+                raise Fail("--window-days must be at least 1")
+            if not (1 <= a.limit <= 1000):
+                raise Fail("--limit must be between 1 and 1000")
+            if a.stale_days < 1:
+                raise Fail("--stale-days must be at least 1")
             if a.stalled:
                 r = process_check.run_stalled(a.repo)
                 text, flagged = process_check.render_stalled(r), bool(r["flags"])
             elif a.leftovers:
                 r = process_check.run_leftovers(a.base)
                 text, flagged = process_check.render_leftovers(r), bool(r["flags"])
+            elif a.churn:
+                r = process_check.run_churn(a.repo, cfg, window_days=a.window_days, limit=a.limit)
+                text, flagged = process_check.render_churn(r), bool(r["flags"])
+            elif a.backlog:
+                r = process_check.run_backlog(org=a.org, repo=a.repo, stale_days=a.stale_days)
+                text, flagged = process_check.render_backlog(r), bool(r["flags"])
             elif not a.pr:
-                raise Fail("give PR number(s), --stalled, or --leftovers")
+                raise Fail("give PR number(s), --stalled, --leftovers, --churn, or --backlog")
             else:
                 items = [process_check.run(pr_id, a.repo, cfg) for pr_id in a.pr]
                 if len(items) == 1:

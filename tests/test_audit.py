@@ -364,6 +364,83 @@ class TestsAudit(unittest.TestCase):
             r_sym = audit_check.run("main", DEFAULTS, d_bad)
             self.assertEqual([f for f in r_sym["findings"] if f["kind"] == "unpinned_mcp_server" and f["file"] == ".mcp.json"], [])
 
+    def test_audit_flags_duplicate_unfiltered_prepush_and_ci_runners(self):
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        dup = repo(
+            {"README.md": "hi\n"},
+            {
+                ".githooks/pre-push": (
+                    "#!/bin/sh\n"
+                    "cargo test --workspace\n"
+                    "vitest run\n"
+                    "pytest\n"
+                    "go test -race ./...\n"
+                ),
+                ".github/workflows/ci.yml": (
+                    "on: pull_request\n"
+                    "permissions:\n  contents: read\n"
+                    "concurrency:\n  group: ci\n  cancel-in-progress: true\n"
+                    "jobs:\n"
+                    "  test:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 15\n"
+                    "    steps:\n"
+                    f"      - uses: actions/checkout@{sha}\n"
+                    "      - run: |-\n"
+                    "          cargo test --workspace\n"
+                    "          npx vitest run\n"
+                    "          python3 -m pytest\n"
+                    "          go test -race ./...\n"
+                ),
+            },
+        )
+        r_dup = audit_check.run("main", DEFAULTS, dup)
+        kinds = [f for f in r_dup["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"]
+        self.assertEqual(len(kinds), 4, r_dup["findings"])
+
+        # Filtered local commands stay unflagged; audit_allow_paths suppresses the finding.
+        filt = repo(
+            {"README.md": "hi\n"},
+            {
+                ".githooks/pre-push": (
+                    "#!/bin/sh\n"
+                    "cargo test test_foo\n"
+                    "vitest run --changed\n"
+                    "pytest tests/unit/test_a.py\n"
+                    "go test -run TestX ./...\n"
+                ),
+                ".github/workflows/ci.yml": (
+                    "on: pull_request\n"
+                    "permissions:\n  contents: read\n"
+                    "concurrency:\n  group: ci\n  cancel-in-progress: true\n"
+                    "jobs:\n"
+                    "  test:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 15\n"
+                    "    steps:\n"
+                    f"      - uses: actions/checkout@{sha}\n"
+                    "      - run: |2-\n"
+                    "          cargo test --workspace\n"
+                    "          vitest run\n"
+                    "          pytest\n"
+                    "          go test ./...\n"
+                ),
+            },
+        )
+        self.assertEqual(audit_check.run("main", DEFAULTS, filt)["findings"], [])
+        r_allow = audit_check.run("main", dict(DEFAULTS, audit_allow_paths=[".githooks/pre-push"]), dup)
+        self.assertEqual([f for f in r_allow["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"], [])
+
+        # Symlinked pre-push hook is skipped statically.
+        sym = repo({"README.md": "hi\n", "hook.sh": "pytest\n"}, {".github/workflows/ci.yml": "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: pytest\n"})
+        hook_dir = sym / ".githooks"
+        hook_dir.mkdir(parents=True, exist_ok=True)
+        (hook_dir / "pre-push").symlink_to(sym / "hook.sh")
+        self.assertEqual(
+            [f for f in audit_check.run("main", DEFAULTS, sym)["findings"] if f["kind"] == "duplicate_full_suite_prepush_ci"],
+            [],
+        )
+
 
 
 if __name__ == "__main__":

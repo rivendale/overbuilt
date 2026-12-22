@@ -299,6 +299,40 @@ class TestsWords(unittest.TestCase):
         )
         self.assertEqual(clean["flagged"], [])
 
+    def test_words_issue35_aria_menus_pre_tags_and_narrowed_phrases(self):
+        # ARIA menubar splits plain <a> children and role="menu" splits role="menuitem"; closing unwinds cleanly.
+        menubar = (
+            '<div role="menubar"><span><a href="/process">Our process</a>'
+            '<a href="/team">Meet the team</a></span></div>'
+            '<p>First part <a href="/c">and second part</a>.</p>'
+        )
+        sents = words_check.sentences(words_check.visible_text(menubar))
+        self.assertEqual(sents, ["Our process", "Meet the team", "First part and second part ."])
+        menu = '<div role="menu"><span role="menuitem">Alpha</span><span role="menuitem">Beta</span></div>'
+        self.assertEqual(words_check.sentences(words_check.visible_text(menu)), ["Alpha", "Beta"])
+        # Void element with role="menubar" does not leak onto later paragraphs.
+        void_leak = '<input role="menubar"><p>Keep <a href="/a">inline link</a> together.</p>'
+        self.assertEqual(words_check.sentences(words_check.visible_text(void_leak)), ["Keep inline link together."])
+        # All three #32 prose-in-nav shapes remain flagged.
+        for nav_bad in (
+            '<nav><p><a href="/a">This page</a> <a href="/b">is a work in progress.</a></p></nav>',
+            '<nav><a href="/a">Click here</a> <a href="/b">to read our editorial process.</a></nav>',
+            '<nav><h2>Note</h2><a href="/a">This site</a> <a href="/b">has zero trackers.</a></nav>',
+        ):
+            self.assertEqual(len(words_check.check(nav_bad)["flagged"]), 1, nav_bad)
+        # Image-only link does not eat following prose sentence.
+        img_nav = '<nav><a href="/x"><img alt=""></a> Welcome to our site.</nav>'
+        self.assertEqual([f["sentence"] for f in words_check.check(img_nav)["flagged"]], ["Welcome to our site."])
+        # Narrowed plain-language / at a glance false positives stay unflagged.
+        self.assertEqual(words_check.check("<p>The law requires a plain-language summary of benefits.</p>")["flagged"], [])
+        self.assertEqual(words_check.check("<p>The coach reviewed the scores at a glance.</p>")["flagged"], [])
+        # <option>, <textarea> inside <pre> and <button><pre>x</button> stay checkable.
+        for ok_pre in ("<pre><select><option>A</option></select></pre>", "<pre><textarea>abc</textarea></pre>"):
+            self.assertFalse(words_check.check(ok_pre)["needs_browser"], ok_pre)
+        btn_pre = words_check.check("<button><pre>x</button>No\ntracking.")
+        self.assertFalse(btn_pre["needs_browser"])
+        self.assertEqual(len(btn_pre["flagged"]), 1, btn_pre)
+
 
 
 if __name__ == "__main__":
