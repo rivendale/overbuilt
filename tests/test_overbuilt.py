@@ -2078,6 +2078,7 @@ class Tests(unittest.TestCase):
                     f'RUN echo "<<EOF"\nFROM node:20\nCOPY <<EOF /m\nhi\nEOF\n'
                     f'RUN MSG="use <<EOF here" true\nFROM node:20\nCOPY <<EOF /n\nhi\nEOF\n'
                     f'RUN X="a " cat <<EOF\nFROM fake\nEOF\n'
+                    f"COPY <<EOF'' /p\nFROM fake2\nEOF\n"
                 ),
                 ".github/workflows/pr.yml": (
                     "on:\n  pull_request:\npermissions:\n  contents: read\nconcurrency:\n  group: pr\n"
