@@ -126,9 +126,18 @@ class TestsAuditVite(unittest.TestCase):
         self.assertEqual(hits({"apps/web/src/main.tsx": "export const x = 1\n"}, base=workspace), [("apps/web/package.json", 4)])
         self.assertEqual(hits({"tsconfig.json": '{"compilerOptions":{}}\n'}, base=workspace), [("apps/web/package.json", 4)])
 
-        # Workspace selector in CI targets only the named package, even for a script named `typecheck`.
+        # Workspace selector in build or CI targets only the named package, and root scripts do not mask web's own.
         self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": workflow("npm run typecheck -w api")}),
                          [("apps/web/package.json", 4)])
+        self.assertEqual(hits({**workspace,
+                               "apps/web/package.json": package({"build": "npm run typecheck -w api && vite build"}),
+                               ".github/workflows/ci.yml": workflow("npm ci")}),
+                         [("apps/api/package.json", 4), ("apps/web/package.json", 4)])
+        self.assertEqual(hits({**workspace,
+                               "package.json": package({"typecheck": "tsc --noEmit"}),
+                               "apps/web/package.json": package({"build": "vite build", "typecheck": "npm run compile", "compile": "tsc --noCheck"}),
+                               ".github/workflows/ci.yml": workflow("npm run typecheck -w web")}),
+                         [("apps/api/package.json", 4), ("apps/web/package.json", 4)])
 
         # Workflow working-directory scopes CI type checks to the package they run in.
         api_dir_wf = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: apps/api\n    steps:\n      - run: npx tsc --noEmit\n"

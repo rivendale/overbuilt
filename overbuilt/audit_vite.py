@@ -117,10 +117,7 @@ def _unwrap_head(toks: list[str]) -> list[str]:
     return toks[i:]
 
 
-def _targets_package(toks: list[str], pkg_dir: PurePosixPath | None, pkg_name: str | None) -> bool:
-    """When a command names explicit workspace selector(s), require at least one to match `pkg_dir`/`pkg_name`."""
-    if pkg_dir is None:
-        return True
+def _workspace_selectors(toks: list[str]) -> list[str]:
     selectors: list[str] = []
     i = 0
     while i < len(toks):
@@ -132,7 +129,12 @@ def _targets_package(toks: list[str], pkg_dir: PurePosixPath | None, pkg_name: s
         if "=" in tok and tok.split("=", 1)[0] in _WORKSPACE_FLAGS:
             selectors.append(tok.split("=", 1)[1])
         i += 1
-    if not selectors:
+    return selectors
+
+
+def _targets_package(selectors: list[str], pkg_dir: PurePosixPath | None, pkg_name: str | None) -> bool:
+    """When a command names explicit workspace selector(s), require at least one to match `pkg_dir`/`pkg_name`."""
+    if pkg_dir is None or not selectors:
         return True
     lineage = {pkg_dir, *pkg_dir.parents}
     for raw in selectors:
@@ -195,32 +197,38 @@ def _invoked_scripts(toks: list[str]) -> list[str]:
 
 
 def _runs_typecheck(
-    texts: list[str],
+    texts: list[str] | list[tuple[str, bool]],
     scripts: Scripts,
     pkg_dir: PurePosixPath | None = None,
     pkg_name: str | None = None,
+    parent_scripts: Scripts | None = None,
 ) -> bool:
     """Whether any command is a type check, following defined package scripts before trusting names."""
-    pending = list(texts)
-    seen: set[str] = set()
+    pending: list[tuple[str, bool]] = [t if isinstance(t, tuple) else (t, False) for t in texts]
+    seen: set[tuple[bool, str]] = set()
     while pending:
-        for raw_toks in _commands(pending.pop()):
+        text, own_only = pending.pop()
+        for raw_toks in _commands(text):
             if raw_toks[-1].rstrip(")") in ("--version", "-v") or _NO_CHECK_RE.search(" ".join(raw_toks)):
                 continue
-            if not _targets_package(raw_toks, pkg_dir, pkg_name):
+            selectors = _workspace_selectors(raw_toks)
+            if not _targets_package(selectors, pkg_dir, pkg_name):
                 continue
             toks = _unwrap_head(raw_toks)
             if not toks:
                 continue
             if _bin_name(toks[0]) in _TYPECHECK_BINS:
                 return True
+            scoped_own = own_only or bool(selectors)
+            pool = scripts if (scoped_own or not parent_scripts) else {**scripts, **parent_scripts}
             for ref in _invoked_scripts(toks):
-                matches = fnmatch.filter(scripts, ref) if "*" in ref else ([ref] if ref in scripts else [])
+                matches = fnmatch.filter(pool, ref) if "*" in ref else ([ref] if ref in pool else [])
                 if matches:
                     for name in matches:
-                        if name not in seen:
-                            seen.add(name)
-                            pending.extend(_with_hooks(name, scripts))
+                        key = (scoped_own, name)
+                        if key not in seen:
+                            seen.add(key)
+                            pending.extend((body, scoped_own) for body in _with_hooks(name, pool))
                 elif _TYPECHECK_SCRIPT_RE.search(ref):
                     return True
     return False
@@ -330,11 +338,12 @@ def check_vite_build_typecheck(
             continue
         text = read_head(root, rel) or ""
         pkg = _load_package(text)
+        pkg_name = pkg.get("name") if isinstance(pkg.get("name"), str) else None
         own = {name: [body] for name, body in _string_scripts(pkg).items()}
         unchecked = [
             name for name in _BUILD_SCRIPTS
             if any(_runs_vite_build(body) for body in own.get(name, ()))
-            and not _runs_typecheck(_with_hooks(name, own), own)
+            and not _runs_typecheck(_with_hooks(name, own), own, pkg_dir=pkg_dir, pkg_name=pkg_name)
         ]
         # vite-plugin-checker runs the type checker inside `vite build`.
         if not unchecked or any(
@@ -350,18 +359,18 @@ def check_vite_build_typecheck(
             ]
         # A command run inside another package says nothing about this one.
         own_ci = [
-            cmd for workdir, cmd in ci_commands
+            (cmd, workdir is not None and owner(workdir / "package.json") == pkg_dir)
+            for workdir, cmd in ci_commands
             if workdir is None or workdir in lineage or owner(workdir / "package.json") == pkg_dir
         ]
-        # CI may call this package's scripts or those of a workspace root above it.
-        reachable: Scripts = {name: list(bodies) for name, bodies in own.items()}
+        # CI may call this package's scripts (via `-w`/working-directory) or a parent workspace script.
+        parent_scripts: Scripts = {}
         for parent in lineage[1:]:
             if parent in package_dirs:
                 parent_pkg = _load_package(read_head(root, str(parent / "package.json")))
                 for name, body in _string_scripts(parent_pkg).items():
-                    reachable.setdefault(name, []).append(body)
-        pkg_name = pkg.get("name") if isinstance(pkg.get("name"), str) else None
-        if _runs_typecheck(own_ci, reachable, pkg_dir=pkg_dir, pkg_name=pkg_name):
+                    parent_scripts.setdefault(name, []).append(body)
+        if _runs_typecheck(own_ci, own, pkg_dir=pkg_dir, pkg_name=pkg_name, parent_scripts=parent_scripts):
             continue
 
         findings.append({
