@@ -24,6 +24,11 @@ _TYPECHECK_RE = re.compile(
 )
 _SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "node", "run-s", "run-p", "npm-run-all", "turbo", "nx", "lerna"})
 _INSTALL_VERBS = frozenset({"add", "ci", "i", "install"})
+_SHELLS = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
+# `tsc --noCheck` only reports syntax errors. tsc ignores the case of its options.
+_NO_CHECK_RE = re.compile(r"(?<![\w-])--?nocheck(?:=true)?(?![\w=-]|\s+false\b)", re.I)
+_YAML_KEY_RE = re.compile(r"""^([ \t]*)(-[ \t]+)?["']?([\w-]+)["']?[ \t]*:(?=[ \t]|$)""")
+_WORKDIR_RE = re.compile(r"""working-directory["']?[ \t]*:[ \t]*["']?([^"'#,}]+)""")
 
 Scripts = dict[str, list[str]]
 
@@ -38,8 +43,26 @@ def _is_relevant(path: str) -> bool:
     )
 
 
+def _nested_commands(toks: list[str]) -> list[str]:
+    """Arguments that are themselves commands: a shell's `-c` string, and what `concurrently` is given to run."""
+    for i, tok in enumerate(toks):
+        name = PurePosixPath(tok.lstrip("(")).name.split("@")[0]
+        if name == "concurrently":
+            return toks[i + 1:]
+        if name in _SHELLS:
+            args = iter(toks[i + 1:])
+            for arg in args:
+                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
+                    return list(args)[:1]
+                if re.fullmatch(r"-[A-Za-z]*o", arg):
+                    next(args, None)  # `-o pipefail`
+                elif not arg.startswith("-"):
+                    break
+    return []
+
+
 def _commands(text: str) -> Iterator[list[str]]:
-    """Yield the tokens of each command, looking inside quoted commands (`sh -c "vite build"`)."""
+    """Yield the tokens of each command, looking inside nested ones (`sh -c "vite build"`)."""
     pending = [text]
     while pending:
         for segment in _split_shell_segments(pending.pop()):
@@ -47,8 +70,7 @@ def _commands(text: str) -> Iterator[list[str]]:
             if not toks or toks[0] in ("echo", "printf"):
                 continue
             yield toks
-            # Only whitespace the splitter breaks on (not \s): each token must shrink, or this never ends.
-            pending.extend(t for t in toks if re.search(r"[ \t\r\n]", t))
+            pending.extend(_nested_commands(toks))
 
 
 def _runs_vite_build(text: str) -> bool:
@@ -70,12 +92,16 @@ def _runs_typecheck(texts: list[str], scripts: Scripts) -> bool:
     seen: set[str] = set()
     while pending:
         for toks in _commands(pending.pop()):
-            if toks[-1] in ("--version", "-v"):
+            if toks[-1] in ("--version", "-v") or _NO_CHECK_RE.search(" ".join(toks)):
                 continue
             is_runner = any(PurePosixPath(t).name in _SCRIPT_RUNNERS for t in toks)
             if is_runner and len(toks) > 1 and toks[1] in _INSTALL_VERBS:
                 continue
-            if any(_TYPECHECK_RE.search(t) for t in toks):
+            # A script named `typecheck` is taken at its word, unless its body turns checking off.
+            if any(
+                _TYPECHECK_RE.search(t) and not any(_NO_CHECK_RE.search(body) for body in scripts.get(t, ()))
+                for t in toks
+            ):
                 return True
             if not is_runner:
                 continue
@@ -88,13 +114,41 @@ def _runs_typecheck(texts: list[str], scripts: Scripts) -> bool:
     return False
 
 
-def _workflow_commands(text: str) -> list[str]:
-    commands = _extract_workflow_run_scripts(text)
-    if any(re.search(r"\$\{\{[^}]*\bmatrix\.", c) for c in commands):
-        # `npm run ${{ matrix.task }}`: the script name can be any word in the workflow.
-        body = re.sub(r"(?m)(?:^|[ \t])#.*$", "", text)
-        commands.append("npm run " + " ".join(re.findall(r"[\w:./-]+", body)))
-    return commands
+def _workflow_commands(text: str) -> Iterator[tuple[PurePosixPath | None, str]]:
+    """Yield (working directory, command) for each run step. None is a directory only known when CI runs."""
+    default_dirs: dict[str, str] = {}  # by job, with "" for the whole workflow
+    steps: list[tuple[str, list[str], list[str]]] = []  # job, own working-directory, lines
+    stack: list[tuple[int, str]] = []
+    in_steps = False
+    for line in text.splitlines():
+        if m := _YAML_KEY_RE.match(line):
+            indent, dash = len(m[1]), m[2] or ""
+            while stack and stack[-1][0] >= indent + bool(dash):
+                stack.pop()
+            stack.append((indent + len(dash), m[3]))
+            path = [key for _, key in stack]
+            job, scope = (path[1], path[2:]) if path[0] == "jobs" and len(path) > 1 else ("", path)
+            in_steps = scope[:1] == ["steps"]
+            if scope == ["steps"] or (in_steps and dash and len(scope) == 2):
+                steps.append((job, [], []))
+            if workdir := _WORKDIR_RE.search(line):
+                if scope[0:1] == ["defaults"]:
+                    default_dirs[job] = workdir[1].strip()
+                elif scope == ["steps", "working-directory"]:
+                    steps[-1][1].append(workdir[1].strip())
+        if in_steps:
+            steps[-1][2].append(line)
+
+    for job, own_dir, lines in steps:
+        raw = own_dir[0] if own_dir else default_dirs.get(job, default_dirs.get("", "."))
+        workdir_path = None if "$" in raw else PurePosixPath(raw)
+        commands = _extract_workflow_run_scripts("\n".join(lines))
+        if any(re.search(r"\$\{\{[^}]*\bmatrix\.", c) for c in commands):
+            # `npm run ${{ matrix.task }}`: the script name can be any word in the workflow.
+            body = re.sub(r"(?m)(?:^|[ \t])#.*$", "", text)
+            commands.append("npm run " + " ".join(re.findall(r"[\w:./-]+", body)))
+        for command in commands:
+            yield workdir_path, command
 
 
 def _load_package(text: str | None) -> dict:
@@ -124,7 +178,9 @@ def check_vite_build_typecheck(
     redact: Callable[[str], str],
     is_allowed: Callable[[str], bool],
 ) -> list[dict]:
-    if not any(_is_relevant(p) for p in changed_paths):
+    """Check the packages a change can affect. `changed_paths` may name deleted files."""
+    changed = [PurePosixPath(p) for p in changed_paths if _is_relevant(p)]
+    if not changed:
         return []
     raw = git_bytes(["ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"], root)
     tracked = [
@@ -141,12 +197,24 @@ def check_vite_build_typecheck(
     tsconfig_dirs = {p.parent for p in tsconfigs}
     tsconfig_owners = {owner(p) for p in tsconfigs}
 
-    ci_commands: list[str] | None = None
+    def affects(path: PurePosixPath, lineage: list[PurePosixPath]) -> bool:
+        if _is_workflow(str(path)):
+            return True
+        if path.name == "package.json":
+            return path.parent in lineage
+        if path.name.endswith(".json"):
+            # A tsconfig is shared when it sits above the package, or in a package with no TypeScript of its own.
+            return owner(path) in (None, *lineage) or owner(path) not in ts_owners
+        return owner(path) == lineage[0]
+
+    ci_commands: list[tuple[PurePosixPath | None, str]] | None = None
     findings: list[dict] = []
     for pkg_dir in sorted(package_dirs & ts_owners):
         rel = str(pkg_dir / "package.json")
         lineage = [pkg_dir, *pkg_dir.parents]
         if is_allowed(rel) or not (pkg_dir in tsconfig_owners or tsconfig_dirs.intersection(lineage)):
+            continue
+        if not any(affects(p, lineage) for p in changed):
             continue
         text = read_head(root, rel) or ""
         pkg = _load_package(text)
@@ -168,6 +236,11 @@ def check_vite_build_typecheck(
                 cmd for p in tracked if _is_workflow(str(p))
                 for cmd in _workflow_commands(read_head(root, str(p)) or "")
             ]
+        # A command run inside another package says nothing about this one.
+        own_ci = [
+            cmd for workdir, cmd in ci_commands
+            if workdir is None or workdir in lineage or owner(workdir / "package.json") == pkg_dir
+        ]
         # CI may call this package's scripts or those of a workspace root above it.
         reachable: Scripts = {name: list(bodies) for name, bodies in own.items()}
         for parent in lineage[1:]:
@@ -175,7 +248,7 @@ def check_vite_build_typecheck(
                 parent_pkg = _load_package(read_head(root, str(parent / "package.json")))
                 for name, body in _string_scripts(parent_pkg).items():
                     reachable.setdefault(name, []).append(body)
-        if _runs_typecheck(ci_commands, reachable):
+        if _runs_typecheck(own_ci, reachable):
             continue
 
         findings.append({
@@ -184,7 +257,7 @@ def check_vite_build_typecheck(
             "line": _script_line(text, unchecked[0]),
             "detail": (
                 f"'{unchecked[0]}' runs 'vite build', which strips TypeScript types without checking them, and no "
-                "workflow runs a type check (add 'tsc --noEmit', or 'tsc -b' with project references, to the build or CI)"
+                "workflow type-checks this package (add 'tsc --noEmit', or 'tsc -b' with project references, to the build or CI)"
             ),
         })
     return findings

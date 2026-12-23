@@ -1,8 +1,9 @@
 """Tests for the audit finding `vite_build_without_typecheck`."""
 import json
+import subprocess
 import unittest
 
-from _helpers import repo
+from _helpers import commit, repo
 from overbuilt import audit_check
 from overbuilt.common import DEFAULTS
 
@@ -38,6 +39,10 @@ class TestsAuditVite(unittest.TestCase):
             "CI only builds and tests": project({**bare, "test": "vitest run"}, workflow("npm ci", "npm run build", "npm test")),
             "build:pages": project({"build:pages": "cross-env BASE=/x/ npx vite@7 build --mode pages"}),
             "quoted command": project({"build": 'concurrently "vite build" "npm run css"'}),
+            "shell -c build": project({"build": 'bash -euo pipefail -c "vite build"'}),
+            "tsc --noCheck": project({"build": "tsc --noCheck && vite build"}),
+            "tsc --noCheck=true in typecheck script": project(
+                {**bare, "typecheck": "tsc --noCheck=true"}, workflow("npm run typecheck")),
             "typecheck script nobody runs": project({**bare, "typecheck": "tsc --noEmit"}, workflow("npm run build")),
             "comment, step name, echo, install and version are not type checks": project(
                 bare,
@@ -55,6 +60,7 @@ class TestsAuditVite(unittest.TestCase):
         cases = {
             "tsc && vite build": project({"build": "tsc && vite build"}),
             "tsc --noEmit && vite build": project({"build": "tsc --noEmit && vite build"}),
+            "tsc --noCheck=false": project({"build": "tsc --noCheck=false && vite build"}),
             "tsc -b": project({"build": "tsc -b && vite build"}),
             "vue-tsc": project({"build": "vue-tsc --noEmit && vite build"}),
             "svelte-check": project({"build": "svelte-check --tsconfig ./tsconfig.json && vite build"}),
@@ -84,6 +90,7 @@ class TestsAuditVite(unittest.TestCase):
             "TS but no tsconfig": {"package.json": bare, "src/main.ts": "1\n"},
             "other bundler": project({"build": "webpack"}),
             "vite dev and preview": project({"build": "echo vite build", "dev": "vite", "preview": "vite preview"}),
+            "quoted arg to non-shell": project({"build": 'node scripts/report.js "vite build"'}),
             "non-breaking space terminates": project({"build": "vite\u00a0build"}),
             "malformed package.json": {**project({}), "package.json": "{"},
             "non-string scripts": {**project({}), "package.json": '{"scripts": {"build": ["vite build"]}}'},
@@ -111,8 +118,27 @@ class TestsAuditVite(unittest.TestCase):
             ".github/workflows/ci.yml": workflow("npm run verify -w api"),
         }
         self.assertEqual(hits(workspace), [("apps/web/package.json", 4)])
+        # Package-local change in api does not blame unchanged web; editing web or root tsconfig does.
+        self.assertEqual(hits({"apps/api/src/main.ts": "export const x = 1\n"}, base=workspace), [])
+        self.assertEqual(hits({"apps/web/src/main.tsx": "export const x = 1\n"}, base=workspace), [("apps/web/package.json", 4)])
+        self.assertEqual(hits({"tsconfig.json": '{"compilerOptions":{}}\n'}, base=workspace), [("apps/web/package.json", 4)])
+
+        # Workflow working-directory scopes CI type checks to the package they run in.
+        api_dir_wf = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: apps/api\n    steps:\n      - run: npx tsc --noEmit\n"
+        self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": api_dir_wf}), [("apps/web/package.json", 4)])
+        step_dir_wf = workflow("npx tsc --noEmit") + "        working-directory: apps/api\n"
+        self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": step_dir_wf}), [("apps/web/package.json", 4)])
+        web_dir_wf = workflow("npx tsc --noEmit") + "        working-directory: apps/web\n"
+        self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": web_dir_wf}), [("apps/api/package.json", 4)])
+
         workspace["package.json"] = package({"verify": "tsc -b"})
         self.assertEqual(hits(workspace), [])
+
+        # Deleting the sole type-check workflow triggers the check.
+        d = repo(project({"build": "vite build"}, workflow("npx tsc --noEmit")), {"README.md": "ok\n"})
+        subprocess.run(["git", "rm", "-q", ".github/workflows/ci.yml"], cwd=d, check=True)
+        commit(d, "delete ci")
+        self.assertEqual([(f["file"], f["line"]) for f in audit_check.run("main", DEFAULTS, d)["findings"] if f["kind"] == KIND], [("package.json", 4)])
 
 
 if __name__ == "__main__":
