@@ -4,7 +4,7 @@ Zero-dependency Python 3.11+ CLI and GitHub composite action (`ai-check-overbuil
 
 ## Modules
 
-- `overbuilt/`: `tests_check.py`, `orphans_check.py`, `break_check.py`, `old_check.py`, `process_check.py`, `words_check.py`, `rules_check.py`, `audit_check.py`, `ship_check.py`, `init_cmd.py`, `cli.py`, `common.py`.
+- `overbuilt/`: `tests_check.py`, `orphans_check.py`, `break_check.py`, `old_check.py`, `process_check.py`, `words_check.py`, `rules_check.py`, `audit_check.py`, `audit_hooks.py`, `audit_vite.py`, `ship_check.py`, `init_cmd.py`, `cli.py`, `common.py`.
 - `action.yml`: composite GitHub Action running `check` (`tests`, `rules`, `audit`) and optional `words --local-only`.
 - `tests/`: focused stdlib `unittest` modules (`test_*.py` + `_helpers.py`) with hostile fixtures.
 

@@ -2,8 +2,8 @@
 
 Flags concrete patterns in a pull request diff: unpinned GitHub Actions,
 unpinned MCP server declarations (`npx`/`uvx`/`git+`), sensitive file names,
-pipe-to-shell installs, obvious private-key or credential headers, and CI
-workflow issues (`permissions: write-all`, missing `concurrency`,
+pipe-to-shell installs, obvious private-key or credential headers, TypeScript
+projects whose `vite build` is never type-checked, and CI workflow issues (`permissions: write-all`, missing `concurrency`,
 `cancel-in-progress: true` on Pages deploys, and missing job-level
 `timeout-minutes`). Never echoes matched secret values.
 """
@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import audit_hooks
+from . import audit_hooks, audit_vite
 from .common import Fail, added_lines, changed_files, git_bytes, repo_root, safe_text
 
 _SHA40 = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -1019,6 +1019,8 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
 
     changed_paths = [p for _, p in files if not _allowed(p, allow)]
     findings.extend(audit_hooks.check_duplicate_prepush_ci(root, changed_paths, _redact, is_allowed=lambda p: _allowed(p, allow)))
+    findings.extend(audit_vite.check_vite_build_typecheck(
+        root, changed_paths, _read_head_text, _redact, is_allowed=lambda p: _allowed(p, allow)))
 
     flags = [
         _redact(
