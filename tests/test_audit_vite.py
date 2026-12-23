@@ -43,6 +43,9 @@ class TestsAuditVite(unittest.TestCase):
             "tsc --noCheck": project({"build": "tsc --noCheck && vite build"}),
             "tsc --noCheck=true in typecheck script": project(
                 {**bare, "typecheck": "tsc --noCheck=true"}, workflow("npm run typecheck")),
+            "indirect --noCheck via typecheck script": project(
+                {**bare, "typecheck": "npm run compile", "compile": "tsc --noCheck"}, workflow("npm run typecheck")),
+            "quoted tsc arg to non-shell": project(bare, workflow('node report.js "tsc"')),
             "typecheck script nobody runs": project({**bare, "typecheck": "tsc --noEmit"}, workflow("npm run build")),
             "comment, step name, echo, install and version are not type checks": project(
                 bare,
@@ -123,6 +126,10 @@ class TestsAuditVite(unittest.TestCase):
         self.assertEqual(hits({"apps/web/src/main.tsx": "export const x = 1\n"}, base=workspace), [("apps/web/package.json", 4)])
         self.assertEqual(hits({"tsconfig.json": '{"compilerOptions":{}}\n'}, base=workspace), [("apps/web/package.json", 4)])
 
+        # Workspace selector in CI targets only the named package, even for a script named `typecheck`.
+        self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": workflow("npm run typecheck -w api")}),
+                         [("apps/web/package.json", 4)])
+
         # Workflow working-directory scopes CI type checks to the package they run in.
         api_dir_wf = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: apps/api\n    steps:\n      - run: npx tsc --noEmit\n"
         self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": api_dir_wf}), [("apps/web/package.json", 4)])
@@ -132,6 +139,7 @@ class TestsAuditVite(unittest.TestCase):
         self.assertEqual(hits({**workspace, ".github/workflows/ci.yml": web_dir_wf}), [("apps/api/package.json", 4)])
 
         workspace["package.json"] = package({"verify": "tsc -b"})
+        workspace[".github/workflows/ci.yml"] = workflow("npm run verify")
         self.assertEqual(hits(workspace), [])
 
         # Deleting the sole type-check workflow triggers the check.

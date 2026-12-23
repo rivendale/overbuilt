@@ -19,11 +19,15 @@ _BUILD_SCRIPTS = ("build", "build:pages")
 _TS_EXTS = (".ts", ".tsx", ".mts", ".cts")
 # Declarations and tool configs also appear in plain JavaScript projects.
 _NOT_APP_TS_RE = re.compile(r"\.(?:d|config)\.[mc]?ts$")
-_TYPECHECK_RE = re.compile(
-    r"(?:^|[/:#(])(?:tsc|vue-tsc|tsgo|svelte-check|type-?check|check-types|types:check)(?:$|[@:)])"
-)
-_SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "node", "run-s", "run-p", "npm-run-all", "turbo", "nx", "lerna"})
+_TYPECHECK_BINS = frozenset({"tsc", "vue-tsc", "tsgo", "svelte-check"})
+_TYPECHECK_SCRIPT_RE = re.compile(r"(?:^|[:/])(?:tsc|vue-tsc|tsgo|svelte-check|type-?check|check-types|types:check)$")
+_SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "run-s", "run-p", "npm-run-all", "turbo", "nx", "lerna"})
+_MULTI_SCRIPT_RUNNERS = frozenset({"run-s", "run-p", "npm-run-all", "turbo"})
+_EXEC_SUBCMDS = frozenset({"exec", "dlx", "x"})
+_WRAPPER_BINS = frozenset({"cross-env", "env", "exec", "time", "command", "npx", "pnpx", "bunx"})
 _INSTALL_VERBS = frozenset({"add", "ci", "i", "install"})
+_WORKSPACE_FLAGS = frozenset({"-w", "--workspace", "--filter", "-F", "--cwd", "--prefix"})
+_VALUE_FLAGS = _WORKSPACE_FLAGS | frozenset({"-C", "--dir", "--config", "-c", "--project", "-p", "--concurrency"})
 _SHELLS = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 # `tsc --noCheck` only reports syntax errors. tsc ignores the case of its options.
 _NO_CHECK_RE = re.compile(r"(?<![\w-])--?nocheck(?:=true)?(?![\w=-]|\s+false\b)", re.I)
@@ -86,31 +90,139 @@ def _with_hooks(name: str, scripts: Scripts) -> list[str]:
     return [body for n in (f"pre{name}", name, f"post{name}") for body in scripts.get(n, ())]
 
 
-def _runs_typecheck(texts: list[str], scripts: Scripts) -> bool:
-    """Whether any command is a type check, following package scripts it runs by name."""
+def _bin_name(tok: str) -> str:
+    return PurePosixPath(tok.strip("()")).name.split("@")[0]
+
+
+def _unwrap_head(toks: list[str]) -> list[str]:
+    """Skip leading env assignments and command wrappers (`cross-env`, `npx`, `pnpm exec`)."""
+    i = 0
+    while i < len(toks):
+        tok = toks[i].lstrip("(")
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+            continue
+        name = _bin_name(tok)
+        if name in _WRAPPER_BINS:
+            i += 1
+            while i < len(toks) and (toks[i].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[i])):
+                i += 1
+            continue
+        if name in ("pnpm", "yarn", "npm", "bun") and i + 1 < len(toks) and toks[i + 1] in _EXEC_SUBCMDS:
+            i += 2
+            while i < len(toks) and toks[i].startswith("-"):
+                i += 1
+            continue
+        break
+    return toks[i:]
+
+
+def _targets_package(toks: list[str], pkg_dir: PurePosixPath | None, pkg_name: str | None) -> bool:
+    """When a command names explicit workspace selector(s), require at least one to match `pkg_dir`/`pkg_name`."""
+    if pkg_dir is None:
+        return True
+    selectors: list[str] = []
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if tok in _WORKSPACE_FLAGS and i + 1 < len(toks):
+            selectors.append(toks[i + 1])
+            i += 2
+            continue
+        if "=" in tok and tok.split("=", 1)[0] in _WORKSPACE_FLAGS:
+            selectors.append(tok.split("=", 1)[1])
+        i += 1
+    if not selectors:
+        return True
+    lineage = {pkg_dir, *pkg_dir.parents}
+    for raw in selectors:
+        sel = raw.strip("'\"").strip()
+        if not sel or "$" in sel or sel.startswith("..."):
+            return True
+        norm = PurePosixPath(sel)
+        if norm in lineage or sel == pkg_dir.name or (pkg_name and sel == pkg_name):
+            return True
+        if "*" in sel and (
+            fnmatch.fnmatchcase(str(pkg_dir), sel)
+            or fnmatch.fnmatchcase(pkg_dir.name, sel)
+            or (pkg_name and fnmatch.fnmatchcase(pkg_name, sel))
+        ):
+            return True
+    return False
+
+
+def _invoked_scripts(toks: list[str]) -> list[str]:
+    """Extract package script name(s) invoked by a runner command, ignoring positional args to non-runners."""
+    if not toks:
+        return []
+    head = _bin_name(toks[0])
+    if head == "node":
+        for i, tok in enumerate(toks[1:], 1):
+            if tok == "--run" and i + 1 < len(toks):
+                return [toks[i + 1].rstrip(")")]
+            if tok.startswith("--run="):
+                return [tok.split("=", 1)[1].rstrip(")")]
+            if not tok.startswith("-"):
+                break
+        return []
+    if head not in _SCRIPT_RUNNERS:
+        return []
+    args: list[str] = []
+    i = 1
+    while i < len(toks):
+        tok = toks[i]
+        if tok == "--":
+            break
+        if tok in _VALUE_FLAGS and i + 1 < len(toks):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        args.append(tok.rstrip(")"))
+        i += 1
+    if not args or args[0] in _INSTALL_VERBS:
+        return []
+    if args[0] in ("run", "run-script"):
+        args = args[1:]
+    if not args:
+        return []
+    if head in _MULTI_SCRIPT_RUNNERS:
+        return args
+    if head == "nx" and ":" in args[0]:
+        return [args[0].rsplit(":", 1)[-1]]
+    return [args[0]]
+
+
+def _runs_typecheck(
+    texts: list[str],
+    scripts: Scripts,
+    pkg_dir: PurePosixPath | None = None,
+    pkg_name: str | None = None,
+) -> bool:
+    """Whether any command is a type check, following defined package scripts before trusting names."""
     pending = list(texts)
     seen: set[str] = set()
     while pending:
-        for toks in _commands(pending.pop()):
-            if toks[-1] in ("--version", "-v") or _NO_CHECK_RE.search(" ".join(toks)):
+        for raw_toks in _commands(pending.pop()):
+            if raw_toks[-1].rstrip(")") in ("--version", "-v") or _NO_CHECK_RE.search(" ".join(raw_toks)):
                 continue
-            is_runner = any(PurePosixPath(t).name in _SCRIPT_RUNNERS for t in toks)
-            if is_runner and len(toks) > 1 and toks[1] in _INSTALL_VERBS:
+            if not _targets_package(raw_toks, pkg_dir, pkg_name):
                 continue
-            # A script named `typecheck` is taken at its word, unless its body turns checking off.
-            if any(
-                _TYPECHECK_RE.search(t) and not any(_NO_CHECK_RE.search(body) for body in scripts.get(t, ()))
-                for t in toks
-            ):
+            toks = _unwrap_head(raw_toks)
+            if not toks:
+                continue
+            if _bin_name(toks[0]) in _TYPECHECK_BINS:
                 return True
-            if not is_runner:
-                continue
-            for tok in toks:
-                names = fnmatch.filter(scripts, tok) if "*" in tok else [tok]
-                for name in names:
-                    if name in scripts and name not in seen:
-                        seen.add(name)
-                        pending.extend(_with_hooks(name, scripts))
+            for ref in _invoked_scripts(toks):
+                matches = fnmatch.filter(scripts, ref) if "*" in ref else ([ref] if ref in scripts else [])
+                if matches:
+                    for name in matches:
+                        if name not in seen:
+                            seen.add(name)
+                            pending.extend(_with_hooks(name, scripts))
+                elif _TYPECHECK_SCRIPT_RE.search(ref):
+                    return True
     return False
 
 
@@ -146,7 +258,7 @@ def _workflow_commands(text: str) -> Iterator[tuple[PurePosixPath | None, str]]:
         if any(re.search(r"\$\{\{[^}]*\bmatrix\.", c) for c in commands):
             # `npm run ${{ matrix.task }}`: the script name can be any word in the workflow.
             body = re.sub(r"(?m)(?:^|[ \t])#.*$", "", text)
-            commands.append("npm run " + " ".join(re.findall(r"[\w:./-]+", body)))
+            commands.extend(f"npm run {word}" for word in re.findall(r"[\w:./-]+", body))
         for command in commands:
             yield workdir_path, command
 
@@ -248,7 +360,8 @@ def check_vite_build_typecheck(
                 parent_pkg = _load_package(read_head(root, str(parent / "package.json")))
                 for name, body in _string_scripts(parent_pkg).items():
                     reachable.setdefault(name, []).append(body)
-        if _runs_typecheck(own_ci, reachable):
+        pkg_name = pkg.get("name") if isinstance(pkg.get("name"), str) else None
+        if _runs_typecheck(own_ci, reachable, pkg_dir=pkg_dir, pkg_name=pkg_name):
             continue
 
         findings.append({
