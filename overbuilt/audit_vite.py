@@ -27,6 +27,8 @@ _EXEC_SUBCMDS = frozenset({"exec", "dlx", "x"})
 _WRAPPER_BINS = frozenset({"cross-env", "env", "exec", "time", "command", "npx", "pnpx", "bunx"})
 _INSTALL_VERBS = frozenset({"add", "ci", "i", "install"})
 _WORKSPACE_FLAGS = frozenset({"-w", "--workspace", "--filter", "-F", "--cwd", "--prefix"})
+_ALL_WORKSPACES_FLAGS = frozenset({"--workspaces", "-ws", "-r", "--recursive"})
+_WORKSPACE_RUNNERS = frozenset({"turbo", "lerna", "nx"})
 _VALUE_FLAGS = _WORKSPACE_FLAGS | frozenset({"-C", "--dir", "--config", "-c", "--project", "-p", "--concurrency"})
 _SHELLS = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 # `tsc --noCheck` only reports syntax errors. tsc ignores the case of its options.
@@ -219,8 +221,13 @@ def _runs_typecheck(
                 continue
             if _bin_name(toks[0]) in _TYPECHECK_BINS:
                 return True
-            scoped_own = own_only or bool(selectors)
-            pool = scripts if (scoped_own or not parent_scripts) else {**scripts, **parent_scripts}
+            scoped_own = (
+                own_only
+                or bool(selectors)
+                or bool(_ALL_WORKSPACES_FLAGS.intersection(raw_toks))
+                or _bin_name(toks[0]) in _WORKSPACE_RUNNERS
+            )
+            pool = scripts if (scoped_own or parent_scripts is None) else parent_scripts
             for ref in _invoked_scripts(toks):
                 matches = fnmatch.filter(pool, ref) if "*" in ref else ([ref] if ref in pool else [])
                 if matches:
@@ -363,13 +370,15 @@ def check_vite_build_typecheck(
             for workdir, cmd in ci_commands
             if workdir is None or workdir in lineage or owner(workdir / "package.json") == pkg_dir
         ]
-        # CI may call this package's scripts (via `-w`/working-directory) or a parent workspace script.
-        parent_scripts: Scripts = {}
-        for parent in lineage[1:]:
-            if parent in package_dirs:
-                parent_pkg = _load_package(read_head(root, str(parent / "package.json")))
-                for name, body in _string_scripts(parent_pkg).items():
-                    parent_scripts.setdefault(name, []).append(body)
+        # CI may call this package's scripts (via `-w`/`--workspaces`/working-directory) or a parent workspace script.
+        has_parent_pkg = any(parent in package_dirs for parent in lineage[1:])
+        parent_scripts: Scripts | None = {} if has_parent_pkg else None
+        if parent_scripts is not None:
+            for parent in lineage[1:]:
+                if parent in package_dirs:
+                    parent_pkg = _load_package(read_head(root, str(parent / "package.json")))
+                    for name, body in _string_scripts(parent_pkg).items():
+                        parent_scripts.setdefault(name, []).append(body)
         if _runs_typecheck(own_ci, own, pkg_dir=pkg_dir, pkg_name=pkg_name, parent_scripts=parent_scripts):
             continue
 

@@ -138,6 +138,16 @@ class TestsAuditVite(unittest.TestCase):
                                "apps/web/package.json": package({"build": "vite build", "typecheck": "npm run compile", "compile": "tsc --noCheck"}),
                                ".github/workflows/ci.yml": workflow("npm run typecheck -w web")}),
                          [("apps/api/package.json", 4), ("apps/web/package.json", 4)])
+        self.assertEqual(hits({**workspace,
+                               "package.json": package({"typecheck": "tsc --noEmit"}),
+                               "apps/web/package.json": package({"build": "vite build", "typecheck": "tsc --noCheck"}),
+                               ".github/workflows/ci.yml": workflow("npm run typecheck --workspaces")}),
+                         [("apps/web/package.json", 4)])
+        self.assertEqual(hits({**workspace,
+                               "package.json": package({"verify": "echo ok"}),
+                               "apps/web/package.json": package({"build": "vite build", "preverify": "tsc --noEmit"}),
+                               ".github/workflows/ci.yml": workflow("npm run verify")}),
+                         [("apps/api/package.json", 4), ("apps/web/package.json", 4)])
 
         # Workflow working-directory scopes CI type checks to the package they run in.
         api_dir_wf = "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: apps/api\n    steps:\n      - run: npx tsc --noEmit\n"
