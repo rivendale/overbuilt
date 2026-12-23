@@ -213,7 +213,8 @@ def _runs_typecheck(
         for raw_toks in _commands(text):
             if raw_toks[-1].rstrip(")") in ("--version", "-v") or _NO_CHECK_RE.search(" ".join(raw_toks)):
                 continue
-            selectors = _workspace_selectors(raw_toks)
+            pre_sep = raw_toks[:raw_toks.index("--")] if "--" in raw_toks else raw_toks
+            selectors = _workspace_selectors(pre_sep)
             if not _targets_package(selectors, pkg_dir, pkg_name):
                 continue
             toks = _unwrap_head(raw_toks)
@@ -224,7 +225,7 @@ def _runs_typecheck(
             scoped_own = (
                 own_only
                 or bool(selectors)
-                or bool(_ALL_WORKSPACES_FLAGS.intersection(raw_toks))
+                or bool(_ALL_WORKSPACES_FLAGS.intersection(pre_sep))
                 or _bin_name(toks[0]) in _WORKSPACE_RUNNERS
             )
             pool = scripts if (scoped_own or parent_scripts is None) else parent_scripts

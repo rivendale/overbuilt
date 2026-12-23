@@ -146,7 +146,7 @@ class TestsAuditVite(unittest.TestCase):
         self.assertEqual(hits({**workspace,
                                "package.json": package({"verify": "echo ok"}),
                                "apps/web/package.json": package({"build": "vite build", "preverify": "tsc --noEmit"}),
-                               ".github/workflows/ci.yml": workflow("npm run verify")}),
+                               ".github/workflows/ci.yml": workflow("npm run verify -- --workspaces")}),
                          [("apps/api/package.json", 4), ("apps/web/package.json", 4)])
 
         # Workflow working-directory scopes CI type checks to the package they run in.
