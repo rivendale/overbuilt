@@ -1,2 +1,2 @@
 """overbuilt: find what a coding agent overbuilt. Tests, process and words."""
-__version__ = "0.6.0"
+__version__ = "0.6.1"
