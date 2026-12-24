@@ -197,15 +197,17 @@ def compute_posture(
             if not isinstance(data, dict):
                 continue
             mcp_configs += 1
-            bad_lines = {f["line"] for f in audit_mcp_file(root, path, path)}
-            srv_count = 0
+            bad_servers: set[tuple[str, str]] = set()
+            audit_mcp_file(root, path, path, _bad_servers=bad_servers)
+            srv_ids: set[tuple[str, str]] = set()
             for key in ("mcpServers", "servers"):
                 srvs = data.get(key)
                 if isinstance(srvs, dict):
-                    srv_count += sum(1 for v in srvs.values() if isinstance(v, dict))
-            mcp_total += srv_count
-            flagged_count = min(srv_count, len(bad_lines))
-            mcp_pinned += max(0, srv_count - flagged_count)
+                    for sname, cfg in srvs.items():
+                        if isinstance(sname, str) and isinstance(cfg, dict):
+                            srv_ids.add((key, sname))
+            mcp_total += len(srv_ids)
+            mcp_pinned += len(srv_ids - bad_servers)
 
     return {
         "actions": {"pinned": actions_pinned, "total": actions_total},

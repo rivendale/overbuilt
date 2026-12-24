@@ -653,13 +653,16 @@ def run(cfg: dict, cwd: str | Path = ".", gate_script: str | None = None) -> dic
         # cargo xtask (custom Rust workspace test/ci runner)
         if hb == "cargo" and toks[1:2] == ["xtask"]:
             task_args = [a.lower() for a in toks[2:] if not a.startswith("-")]
-            if not task_args or any(
-                any(k in a for k in ("test", "ci", "check", "verify", "all"))
-                for a in task_args
-            ):
+            task = task_args[0] if task_args else ""
+            xtask_test_tasks = frozenset({
+                "test", "tests", "ci", "check", "verify", "all",
+                "test-all", "check-all", "ci-check",
+            })
+            if not task or task in xtask_test_tasks:
                 opaque_langs.add("rs")
+                label = f"cargo xtask {task}" if task else "cargo xtask"
                 undetermined.append(
-                    f"cargo xtask command '{cmd}' delegates Rust tests (not resolved statically)"
+                    f"'{label}' delegates Rust tests (not resolved statically)"
                 )
             continue
 

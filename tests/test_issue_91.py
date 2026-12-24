@@ -74,7 +74,70 @@ class Issue91Tests(unittest.TestCase):
         )
         res = orphans_check.run(DEFAULTS, cwd=r)
         self.assertEqual(res["orphans"], [])
-        self.assertTrue(any("cargo xtask" in n for n in res["undetermined"]))
+        self.assertTrue(any("cargo xtask test" in n for n in res["undetermined"]))
+
+    def test_cargo_xtask_non_test_and_secret_args(self) -> None:
+        r = repo(
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/core", "xtask"]\n',
+                "crates/core/Cargo.toml": '[package]\nname = "core"\nversion = "0.1.0"\n',
+                "crates/core/tests/integration.rs": "#[test]\nfn ok() {}\n",
+                ".github/workflows/ci.yml": (
+                    "on: [push]\n"
+                    "jobs:\n"
+                    "  build:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 10\n"
+                    "    steps:\n"
+                    "      - run: cargo xtask install --token SHOULD_NOT_ECHO\n"
+                ),
+            },
+            {"README.md": "touch\n"},
+        )
+        res = orphans_check.run(DEFAULTS, cwd=r)
+        self.assertEqual([o["file"] for o in res["orphans"]], ["crates/core/tests/integration.rs"])
+        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res["undetermined"]))
+        self.assertNotIn("SHOULD_NOT_ECHO", orphans_check.render(res))
+
+        r2 = repo(
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/core", "xtask"]\n',
+                "crates/core/Cargo.toml": '[package]\nname = "core"\nversion = "0.1.0"\n',
+                "crates/core/tests/integration.rs": "#[test]\nfn ok() {}\n",
+                ".github/workflows/ci.yml": (
+                    "on: [push]\n"
+                    "jobs:\n"
+                    "  test:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 10\n"
+                    "    steps:\n"
+                    "      - run: cargo xtask test --token SHOULD_NOT_ECHO\n"
+                ),
+            },
+            {"README.md": "touch\n"},
+        )
+        res2 = orphans_check.run(DEFAULTS, cwd=r2)
+        self.assertEqual(res2["orphans"], [])
+        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res2["undetermined"]))
+        self.assertNotIn("SHOULD_NOT_ECHO", orphans_check.render(res2))
+
+    def test_posture_compact_single_line_mcp_json(self) -> None:
+        r = repo(
+            {
+                ".mcp.json": json.dumps(
+                    {
+                        "mcpServers": {
+                            "a": {"command": "npx", "args": ["-y", "pkg-a"]},
+                            "b": {"command": "npx", "args": ["-y", "pkg-b"]},
+                        }
+                    },
+                    separators=(",", ":"),
+                ),
+            },
+            {"README.md": "touch\n"},
+        )
+        res = audit_check.run("main", DEFAULTS, cwd=r)
+        self.assertEqual(res["posture"]["mcp"], {"configs": 1, "pinned": 0, "total": 2})
 
     def test_vite_build_with_ci_vue_tsc_or_svelte_check_not_flagged(self) -> None:
         r = repo(

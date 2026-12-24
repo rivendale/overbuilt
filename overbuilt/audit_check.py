@@ -337,7 +337,9 @@ def _is_exact_python_spec(spec: str, *, allow_at: bool) -> bool:
     return allow_at and bool(_EXACT_UVX_AT_RE.fullmatch(spec))
 
 
-def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
+def _audit_mcp_config_file(
+    root: Path, path: str, safe_path: str, *, _bad_servers: set[tuple[str, str]] | None = None
+) -> list[dict]:
     text = _read_head_text(root, path)
     if text is None:
         return []
@@ -364,6 +366,7 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
             line_no = line_map.get((container_key, srv_name), 1)
             safe_srv = _redact(srv_name)
 
+            before_len = len(out)
             base = command.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
             base = re.sub(r"\.(?:cmd|exe|bat)$", "", base)
             git_style = (
@@ -528,6 +531,8 @@ def _audit_mcp_config_file(root: Path, path: str, safe_path: str) -> list[dict]:
                                 f"MCP server '{safe_srv}' uses unpinned {base} package '{spec}' (pin with ==x.y.z or @<40-char SHA>)"
                             ),
                         })
+            if _bad_servers is not None and len(out) > before_len:
+                _bad_servers.add((container_key, srv_name))
     return out
 
 
