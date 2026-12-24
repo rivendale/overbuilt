@@ -43,6 +43,9 @@ _OPAQUE = frozenset({
     "tox", "nox", "bazel", "buck", "buck2", "pants", "just", "task", "rake", "rspec", "mvn",
     "gradle", "./gradlew", "playwright", "cypress",
 })
+_XTASK_TEST_TASKS = frozenset({
+    "test", "tests", "ci", "check", "verify", "all", "test-all", "check-all", "ci-check",
+})
 
 
 def _read(root: Path, rel: str, limit: int = _MAX_READ) -> str | None:
@@ -543,8 +546,8 @@ def run(cfg: dict, cwd: str | Path = ".", gate_script: str | None = None) -> dic
     def _display_command(cmd_str: str) -> str:
         toks = _tokenize(cmd_str)
         if toks and toks[0].rsplit("/", 1)[-1] == "cargo" and toks[1:2] == ["xtask"]:
-            task_args = [a for a in toks[2:] if not a.startswith("-")]
-            return f"cargo xtask {task_args[0]}" if task_args else "cargo xtask"
+            task = toks[2].lower() if len(toks) > 2 else ""
+            return f"cargo xtask {task}" if task in _XTASK_TEST_TASKS else "cargo xtask"
         return cmd_str
 
     commands = [
@@ -663,15 +666,10 @@ def run(cfg: dict, cwd: str | Path = ".", gate_script: str | None = None) -> dic
 
         # cargo xtask (custom Rust workspace test/ci runner)
         if hb == "cargo" and toks[1:2] == ["xtask"]:
-            task_args = [a.lower() for a in toks[2:] if not a.startswith("-")]
-            task = task_args[0] if task_args else ""
-            xtask_test_tasks = frozenset({
-                "test", "tests", "ci", "check", "verify", "all",
-                "test-all", "check-all", "ci-check",
-            })
-            if not task or task in xtask_test_tasks:
+            task = toks[2].lower() if len(toks) > 2 else ""
+            if not task or task in _XTASK_TEST_TASKS:
                 opaque_langs.add("rs")
-                label = f"cargo xtask {task}" if task else "cargo xtask"
+                label = f"cargo xtask {task}" if task in _XTASK_TEST_TASKS else "cargo xtask"
                 undetermined.append(
                     f"'{label}' delegates Rust tests (not resolved statically)"
                 )

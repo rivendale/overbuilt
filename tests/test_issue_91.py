@@ -121,6 +121,28 @@ class Issue91Tests(unittest.TestCase):
         self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res2))
         self.assertNotIn("SHOULD_NOT_ECHO", orphans_check.render(res2))
 
+        r3 = repo(
+            {
+                "Cargo.toml": '[workspace]\nmembers = ["crates/core", "xtask"]\n',
+                "crates/core/Cargo.toml": '[package]\nname = "core"\nversion = "0.1.0"\n',
+                "crates/core/tests/integration.rs": "#[test]\nfn ok() {}\n",
+                ".github/workflows/ci.yml": (
+                    "on: [push]\n"
+                    "jobs:\n"
+                    "  build:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    timeout-minutes: 10\n"
+                    "    steps:\n"
+                    "      - run: cargo xtask --token SHOULD_NOT_ECHO test\n"
+                ),
+            },
+            {"README.md": "touch\n"},
+        )
+        res3 = orphans_check.run(DEFAULTS, cwd=r3)
+        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res3))
+        self.assertNotIn("SHOULD_NOT_ECHO", orphans_check.render(res3))
+        self.assertEqual(res3["commands"], ["cargo xtask"])
+
     def test_posture_compact_single_line_mcp_json(self) -> None:
         r = repo(
             {
