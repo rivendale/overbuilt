@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import audit_hooks, audit_vite
+from . import audit_hooks, audit_posture, audit_vite
 from .common import Fail, added_lines, changed_files, git_bytes, merge_base, repo_root, safe_text
 
 _SHA40 = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -224,6 +224,18 @@ _JS_VAL_FLAGS = frozenset({"--registry", "--cache", "--userconfig", "--prefix", 
 _PY_VAL_FLAGS = frozenset({"--python", "-p", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--cache-dir", "--exclude-newer", "--suffix", "--default-index", "--index", "--with-editable", "--with-requirements", "--pip-args"})
 _PIPX_LEAD_VAL_FLAGS = frozenset({"--pip-args"})
 _JS_SHORT_C_BUNDLE_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*(?:=.*)?$", re.S)
+
+
+_FIXTURE_SEGMENTS = frozenset({"fixtures", "__fixtures__", "testdata"})
+
+
+def _is_fixture_path(path: str) -> bool:
+    """Return True for fixture/snapshot/test-data paths excluded from unpinned npx/MCP findings."""
+    parts = path.lower().split("/")
+    if any(seg in _FIXTURE_SEGMENTS for seg in parts[:-1]):
+        return True
+    joined = "/" + "/".join(parts[:-1]) + "/"
+    return "/tests/data/" in joined or "/test/data/" in joined
 
 
 def _is_mcp_config(path: str) -> bool:
@@ -959,7 +971,7 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
             })
         if _is_github_workflow(path):
             findings.extend(_audit_workflow_file(root, path, safe_path))
-        if _is_mcp_config(path):
+        if _is_mcp_config(path) and not _is_fixture_path(path):
             findings.extend(_audit_mcp_config_file(root, path, safe_path))
         if _is_dockerfile(path):
             added_nums = {lineno for lineno, _ in added.get(path, ())}
@@ -1032,11 +1044,22 @@ def run(base: str, cfg: dict, cwd: str | Path = ".") -> dict:
         )
         for f in findings
     ]
+    posture = audit_posture.compute_posture(
+        root,
+        read_head=_read_head_text,
+        is_allowed=lambda p: _allowed(p, allow),
+        is_workflow=_is_github_workflow,
+        is_dockerfile=_is_dockerfile,
+        is_mcp_config=_is_mcp_config,
+        is_fixture_path=_is_fixture_path,
+        audit_mcp_file=_audit_mcp_config_file,
+    )
     return {
         "files_checked": files_checked,
         "files_skipped": files_skipped,
         "findings": findings,
         "flags": flags,
+        "posture": posture,
     }
 
 
@@ -1044,4 +1067,6 @@ def render(r: dict) -> str:
     skipped = f" ({r['files_skipped']} skipped)" if r.get("files_skipped") else ""
     out = [f"audit: checked {r['files_checked']} changed file(s){skipped}; {len(r['findings'])} hygiene finding(s)"]
     out += [f"  ! {safe_text(_redact(f))}" for f in r["flags"]] or ["  nothing flagged"]
+    if isinstance(r.get("posture"), dict):
+        out.append("  " + safe_text(audit_posture.render_posture(r["posture"])))
     return "\n".join(out)

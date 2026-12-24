@@ -650,6 +650,19 @@ def run(cfg: dict, cwd: str | Path = ".", gate_script: str | None = None) -> dic
                                 selected.add(rel)
             continue
 
+        # cargo xtask (custom Rust workspace test/ci runner)
+        if hb == "cargo" and toks[1:2] == ["xtask"]:
+            task_args = [a.lower() for a in toks[2:] if not a.startswith("-")]
+            if not task_args or any(
+                any(k in a for k in ("test", "ci", "check", "verify", "all"))
+                for a in task_args
+            ):
+                opaque_langs.add("rs")
+                undetermined.append(
+                    f"cargo xtask command '{cmd}' delegates Rust tests (not resolved statically)"
+                )
+            continue
+
         # cargo test
         if hb == "cargo" and toks[1:2] == ["test"]:
             rust_ran = True
