@@ -96,7 +96,7 @@ class Issue91Tests(unittest.TestCase):
         )
         res = orphans_check.run(DEFAULTS, cwd=r)
         self.assertEqual([o["file"] for o in res["orphans"]], ["crates/core/tests/integration.rs"])
-        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res["undetermined"]))
+        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res))
         self.assertNotIn("SHOULD_NOT_ECHO", orphans_check.render(res))
 
         r2 = repo(
@@ -118,7 +118,7 @@ class Issue91Tests(unittest.TestCase):
         )
         res2 = orphans_check.run(DEFAULTS, cwd=r2)
         self.assertEqual(res2["orphans"], [])
-        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res2["undetermined"]))
+        self.assertNotIn("SHOULD_NOT_ECHO", json.dumps(res2))
         self.assertNotIn("SHOULD_NOT_ECHO", orphans_check.render(res2))
 
     def test_posture_compact_single_line_mcp_json(self) -> None:

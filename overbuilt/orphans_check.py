@@ -539,7 +539,18 @@ def run(cfg: dict, cwd: str | Path = ".", gate_script: str | None = None) -> dic
     direct_targets = _direct_gate_paths(entries, tracked_set)
     test_files = sorted(p for p in tracked if _is_collectable_test(p, cfg, target_set, direct_targets))
     test_set = set(test_files)
-    commands = [f"(cd {w} && {c})" if w else c for w, c, _ in entries]
+
+    def _display_command(cmd_str: str) -> str:
+        toks = _tokenize(cmd_str)
+        if toks and toks[0].rsplit("/", 1)[-1] == "cargo" and toks[1:2] == ["xtask"]:
+            task_args = [a for a in toks[2:] if not a.startswith("-")]
+            return f"cargo xtask {task_args[0]}" if task_args else "cargo xtask"
+        return cmd_str
+
+    commands = [
+        f"(cd {w} && {_display_command(c)})" if w else _display_command(c)
+        for w, c, _ in entries
+    ]
     undetermined = list(notes)
 
     if not entries:
